@@ -716,6 +716,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn echo_without_msgid_does_not_duplicate_own_message() {
+        let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        manager
+            .send_message("test-server", "#test", "no tags here")
+            .await
+            .expect("send");
+        let local = wait_for_message(&mut event_rx, "no tags here", Duration::from_secs(5))
+            .await
+            .expect("local copy");
+        let conversation_id = local.conversation_id.expect("conversation");
+        recv_until(
+            &mut client_lines,
+            "PRIVMSG #test :no tags here",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        inject
+            .send(":tester!u@h PRIVMSG #test :no tags here".to_string())
+            .expect("inject echo");
+        assert!(
+            wait_for_message(&mut event_rx, "no tags here", Duration::from_millis(500))
+                .await
+                .is_none(),
+            "echo without msgid must not be shown again"
+        );
+        // A later, genuinely new own message from another client still shows.
+        inject
+            .send(":tester!u@h PRIVMSG #test :no tags here".to_string())
+            .expect("inject second");
+        assert!(
+            wait_for_message(&mut event_rx, "no tags here", Duration::from_secs(5))
+                .await
+                .is_some()
+        );
+        timeout(Duration::from_secs(5), async {
+            while message_count(&storage, &conversation_id, "no tags here").await != 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("exactly one local copy plus the second message");
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
     async fn services_passwords_are_redacted_before_storage() {
         let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
             connect_mock(256).await;

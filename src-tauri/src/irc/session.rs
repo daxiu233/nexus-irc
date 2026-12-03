@@ -1643,17 +1643,19 @@ impl SessionRuntime {
         };
 
         if is_own {
-            if let Some(msgid) = tags.msgid() {
-                if let Some(mut pending) =
-                    ctx.take_pending_echo(&target_key, &content, Instant::now())
-                {
+            // Match the echo against our locally shown copy by target+content
+            // first: servers may negotiate echo-message without message-tags
+            // or omit msgid, and the echo must still not show up twice.
+            if let Some(mut pending) = ctx.take_pending_echo(&target_key, &content, Instant::now())
+            {
+                if let Some(msgid) = tags.msgid() {
                     pending.server_msgid = Some(msgid.to_string());
                     pending.raw_line = Some(raw.to_string());
                     self.redact_service_secrets(&mut pending);
                     self.persist(PersistJob::Message(pending));
                     ctx.remember_msgid(msgid);
-                    return Ok(());
                 }
+                return Ok(());
             }
         }
 
