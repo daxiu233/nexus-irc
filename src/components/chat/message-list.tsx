@@ -218,9 +218,9 @@ export function MessageList({
         ref={parentRef}
         className="scroll-thin absolute inset-0 overflow-y-auto overscroll-contain"
         onScroll={handleScroll}
-        role="log"
+        role="region"
         aria-label={`${conversation.name} 的消息`}
-        aria-live="polite"
+        tabIndex={0}
       >
         {hasMore ? (
           <div className="sticky top-0 z-10 flex justify-center py-2">

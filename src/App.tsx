@@ -10,6 +10,7 @@ import { JoinChannelDialog } from "@/components/chat/join-channel-dialog";
 import { Onboarding } from "@/components/onboarding/onboarding";
 import { SettingsPanel } from "@/components/settings/settings-panel";
 import { ToastViewport } from "@/components/ui/toast-viewport";
+import { LiveAnnouncer } from "@/components/app/live-announcer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppearance } from "@/hooks/use-appearance";
 import { useDockBadge } from "@/hooks/use-dock-badge";
@@ -116,6 +117,7 @@ export default function App() {
         {onboardingOpen ? <Onboarding /> : null}
         <JoinChannelDialog />
         <ToastViewport />
+        <LiveAnnouncer />
       </div>
     </TooltipProvider>
   );

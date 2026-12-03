@@ -3,6 +3,7 @@ import { isDesktopRuntime } from "@/services/api";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
 import { notifyForMessage } from "@/services/notifications";
+import { announcementFor, useAnnouncer } from "@/services/announcer";
 import type {
   ConnectionStatus,
   Conversation,
@@ -64,6 +65,16 @@ export async function registerAll(registrations: Registration[]): Promise<() => 
   return dispose;
 }
 
+function announceMessage(message: Message): void {
+  const chat = useChatStore.getState();
+  const conversation = chat.conversations.find(
+    (entry) => entry.id === message.conversationId,
+  );
+  const server = chat.servers.find((entry) => entry.config.id === message.serverId);
+  const text = announcementFor(message, conversation, server?.config.nick ?? "");
+  if (text) useAnnouncer.getState().announce(text);
+}
+
 export async function subscribeToBackendEvents(): Promise<() => void> {
   if (!isDesktopRuntime()) return () => undefined;
 
@@ -105,6 +116,7 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
           run(() => {
             useChatStore.getState().appendMessage(payload);
             void notifyForMessage(payload);
+            announceMessage(payload);
           }),
         ),
       () =>
