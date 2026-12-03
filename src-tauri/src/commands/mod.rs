@@ -534,14 +534,27 @@ pub async fn import_workspace(
         )));
     }
 
-    let mut server_ids = state
-        .storage
-        .list_servers()
-        .await?
-        .into_iter()
-        .map(|server| server.id)
+    let existing_servers = state.storage.list_servers().await?;
+    let mut server_ids = existing_servers
+        .iter()
+        .map(|server| server.id.clone())
         .collect::<HashSet<_>>();
     for server in &import.servers {
+        // Saved secret references survive save_server, so re-pointing an
+        // existing server at another endpoint would hand its stored
+        // passwords to whoever runs that endpoint.
+        if let Some(existing) = existing_servers.iter().find(|item| item.id == server.id) {
+            if !existing.host.eq_ignore_ascii_case(server.host.trim())
+                || existing.port != server.port
+                || existing.tls != server.tls
+            {
+                return Err(AppError::invalid(format!(
+                    "workspace would change the address of existing server {}; \
+                     remove it first or edit it manually",
+                    existing.name
+                )));
+            }
+        }
         if server.id.trim().is_empty() {
             return Err(AppError::invalid(
                 "workspace contains a server without an id",
@@ -575,6 +588,10 @@ pub async fn import_workspace(
         server.has_nick_password = false;
         server.has_server_password = false;
         server.proxy_id = None;
+        // A workspace file must not make the app read an arbitrary local
+        // certificate/key or connect anywhere on its own.
+        server.client_cert_path = None;
+        server.auto_connect = false;
         state.storage.save_server(&server).await?;
         server_count += 1;
     }
