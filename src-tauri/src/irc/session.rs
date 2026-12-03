@@ -428,7 +428,11 @@ impl SessionRuntime {
         let persistence: Arc<dyn SessionPersistence> =
             Arc::new(StoragePersistence::new(Arc::clone(&storage)));
         let (persist_tx, persist_rx) = mpsc::channel(PERSIST_QUEUE_CAPACITY);
-        let persist_task = tokio::spawn(persistence_worker(Arc::clone(&persistence), persist_rx));
+        let persist_task = tokio::spawn(persistence_worker(
+            Arc::clone(&persistence),
+            events.clone(),
+            persist_rx,
+        ));
         let own_nick = config.nick.clone();
         let mut runtime = Self {
             config,
@@ -1905,9 +1909,9 @@ impl SessionRuntime {
             };
             if let Some(conversation) = updated {
                 self.dm_index.insert(new_key, conversation_id);
-                self.persist(PersistJob::Conversation(conversation.clone()));
-                self.events
-                    .emit(AppEvent::ConversationUpdated { conversation });
+                // The persistence worker emits the stored row (with current
+                // user settings) once the protocol fields are saved.
+                self.persist(PersistJob::Conversation(conversation));
             }
         }
     }
@@ -2150,9 +2154,6 @@ impl SessionRuntime {
         self.conversations
             .insert(conversation.id.clone(), conversation.clone());
         self.persist(PersistJob::Conversation(conversation.clone()));
-        self.events.emit(AppEvent::ConversationUpdated {
-            conversation: conversation.clone(),
-        });
         Some(conversation)
     }
 
@@ -2195,9 +2196,6 @@ impl SessionRuntime {
                 let conversation = conversation.clone();
                 if changed {
                     self.persist(PersistJob::Conversation(conversation.clone()));
-                    self.events.emit(AppEvent::ConversationUpdated {
-                        conversation: conversation.clone(),
-                    });
                 }
                 return conversation;
             }
@@ -2247,9 +2245,6 @@ impl SessionRuntime {
                 let conversation = conversation.clone();
                 if changed {
                     self.persist(PersistJob::Conversation(conversation.clone()));
-                    self.events.emit(AppEvent::ConversationUpdated {
-                        conversation: conversation.clone(),
-                    });
                 }
                 return conversation;
             }
@@ -2461,17 +2456,23 @@ impl Drop for SessionRuntime {
 
 async fn persistence_worker(
     persistence: Arc<dyn SessionPersistence>,
+    events: EventBus,
     mut receiver: mpsc::Receiver<PersistJob>,
 ) {
     while let Some(job) = receiver.recv().await {
         match job {
             PersistJob::Conversation(conversation) => {
-                if let Err(error) = persistence.save_conversation(&conversation).await {
-                    tracing::warn!(
+                // Only protocol fields are written; the returned row carries the
+                // user's current settings, so that is what the UI receives.
+                match persistence.save_conversation(&conversation).await {
+                    Ok(stored) => events.emit(AppEvent::ConversationUpdated {
+                        conversation: stored,
+                    }),
+                    Err(error) => tracing::warn!(
                         %error,
                         conversation_id = %conversation.id,
                         "failed to persist IRC conversation"
-                    );
+                    ),
                 }
             }
             PersistJob::Message(message) => {

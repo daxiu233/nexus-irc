@@ -654,6 +654,65 @@ impl Storage {
             .ok_or_else(|| AppError::internal("conversation disappeared after save"))
     }
 
+    /// Upserts a conversation from the IRC session, touching only the fields
+    /// the protocol owns (name, name_key, topic, is_joined).
+    ///
+    /// The session keeps its own in-memory copy of each conversation; user
+    /// settings (translation, display mode, provider, favorite, sort order)
+    /// are written by commands directly to the database, so a session save
+    /// must never overwrite them with its stale copy. A brand-new row is
+    /// inserted with all columns. Returns the row as stored.
+    pub async fn save_conversation_protocol_fields(
+        &self,
+        conversation: &Conversation,
+    ) -> AppResult<Conversation> {
+        if conversation.id.trim().is_empty() {
+            return Err(AppError::invalid("conversation id is required"));
+        }
+        if conversation.server_id.trim().is_empty() {
+            return Err(AppError::invalid("conversation server id is required"));
+        }
+        let now = now_ms();
+        sqlx::query(
+            r#"
+            INSERT INTO conversations (
+                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
+                sort_order, translation_enabled, target_lang, display_mode, provider_id,
+                context_enabled, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                name_key = excluded.name_key,
+                topic = excluded.topic,
+                is_joined = excluded.is_joined,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(&conversation.id)
+        .bind(&conversation.server_id)
+        .bind(conversation_kind_str(conversation.kind))
+        .bind(&conversation.name)
+        .bind(&conversation.name_key)
+        .bind(&conversation.topic)
+        .bind(i64::from(conversation.is_joined))
+        .bind(i64::from(conversation.is_favorite))
+        .bind(conversation.sort_order)
+        .bind(i64::from(conversation.translation_enabled))
+        .bind(&conversation.target_lang)
+        .bind(display_mode_str(conversation.display_mode))
+        .bind(&conversation.provider_id)
+        .bind(i64::from(conversation.context_enabled))
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_conversation(&conversation.id)
+            .await?
+            .ok_or_else(|| AppError::internal("conversation disappeared after save"))
+    }
+
     pub async fn update_conversation_translation(
         &self,
         id: &str,
@@ -2145,6 +2204,56 @@ mod tests {
         .await
         .expect("usage row");
         assert_eq!((characters, requests, errors), (15, 2, 1));
+    }
+
+    #[tokio::test]
+    async fn session_protocol_save_keeps_user_settings() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        // Session creates the row (inserts every column).
+        let stale = sample_conversation("server-1", None);
+        storage
+            .save_conversation_protocol_fields(&stale)
+            .await
+            .expect("insert");
+
+        // The user changes settings via commands.
+        storage
+            .update_conversation_translation(
+                "conversation-1",
+                false,
+                Some("ja"),
+                "translated",
+                None,
+                true,
+            )
+            .await
+            .expect("update translation");
+        storage
+            .reorder_conversations("server-1", &["conversation-1".to_string()])
+            .await
+            .expect("reorder");
+
+        // The session later saves its stale copy with a new topic / joined flag.
+        let mut update = stale.clone();
+        update.topic = Some("New topic".to_string());
+        update.is_joined = false;
+        update.sort_order = 42;
+        let stored = storage
+            .save_conversation_protocol_fields(&update)
+            .await
+            .expect("protocol save");
+
+        assert_eq!(stored.topic.as_deref(), Some("New topic"));
+        assert!(!stored.is_joined);
+        assert!(!stored.translation_enabled);
+        assert_eq!(stored.target_lang.as_deref(), Some("ja"));
+        assert_eq!(stored.display_mode, DisplayMode::Translated);
+        assert!(stored.context_enabled);
+        assert_eq!(stored.sort_order, 0);
     }
 
     #[tokio::test]

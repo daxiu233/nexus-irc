@@ -37,7 +37,10 @@ impl SessionPersistence for StoragePersistence {
     }
 
     async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation> {
-        self.storage.save_conversation(conversation).await
+        // The session only owns protocol fields; never clobber user settings.
+        self.storage
+            .save_conversation_protocol_fields(conversation)
+            .await
     }
 
     async fn insert_message(&self, message: &Message) -> AppResult<()> {
