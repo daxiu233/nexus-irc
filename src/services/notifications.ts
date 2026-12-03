@@ -4,6 +4,7 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import { isTauri } from "@tauri-apps/api/core";
+import { isMentioned } from "@/lib/irc";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Conversation, Message, ServerView } from "@/types/ipc";
@@ -29,10 +30,7 @@ export function shouldNotify(
   if (!message.conversationId) return false;
   if (activeConversationId === conversation.id && windowFocused) return false;
 
-  const ownNick = server.config.nick.toLocaleLowerCase();
-  const mentioned =
-    ownNick.length > 0 &&
-    message.content.toLocaleLowerCase().includes(ownNick);
+  const mentioned = isMentioned(message.content, server.config.nick);
 
   if (conversation.kind === "dm") {
     return notificationsEnabled && notifyDirectMessages;

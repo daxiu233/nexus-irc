@@ -11,6 +11,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { IrcText } from "@/components/chat/irc-text";
 import { copyText } from "@/lib/clipboard";
+import { isMentioned } from "@/lib/irc";
 import { cn } from "@/lib/cn";
 import { formatMessageTime } from "@/lib/time";
 import { useAppStore } from "@/stores/app-store";
@@ -23,12 +24,6 @@ interface MessageItemProps {
   grouped: boolean;
   ownNick: string;
   onQuote: (message: Message) => void;
-}
-
-function isMentioned(content: string, ownNick: string): boolean {
-  if (!ownNick) return false;
-  const escaped = ownNick.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[\\s,;:!?])@?${escaped}(?=$|[\\s,;:!?])`, "i").test(content);
 }
 
 function senderLabel(message: Message): string {

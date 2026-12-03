@@ -3,6 +3,9 @@ import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { mergeMessageSegments } from "@/lib/message-segments";
 import { parseSlashCommand } from "@/lib/commands";
+import { ircLower, isMentioned } from "@/lib/irc";
+
+export { ircLower };
 import type {
   Conversation,
   ConnectionStatus,
@@ -89,13 +92,6 @@ interface ChatState {
 
 /** Id prefix for DMs opened locally before the backend knows about them. */
 export const LOCAL_DM_PREFIX = "local-dm:";
-
-/** RFC 1459 case folding, which IRC servers use for nick/channel keys. */
-export function ircLower(value: string): string {
-  return value.toLowerCase().replace(/[[\]\\~]/g, (char) =>
-    char === "[" ? "{" : char === "]" ? "}" : char === "\\" ? "|" : "^",
-  );
-}
 
 function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
@@ -861,11 +857,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         (message.kind === "privmsg" ||
           message.kind === "notice" ||
           message.kind === "action");
-      const ownNick = server?.config.nick.toLocaleLowerCase() ?? "";
-      const mentioned =
-        countable &&
-        ownNick.length > 0 &&
-        message.content.toLocaleLowerCase().includes(ownNick);
+      const mentioned = countable && isMentioned(message.content, server?.config.nick ?? "");
       const increment = countable && !active;
       const previousAnchor = state.unreadAnchorByConversation[message.conversationId!];
       const unreadAnchorByConversation =
