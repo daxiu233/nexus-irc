@@ -715,6 +715,92 @@ mod tests {
         mock_task.abort();
     }
 
+    async fn wait_for_members(
+        receiver: &mut broadcast::Receiver<AppEvent>,
+        expected: &[&str],
+        duration: Duration,
+    ) -> bool {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AppEvent::MembersUpdated { members, .. }) => {
+                        let mut nicks = members
+                            .iter()
+                            .map(|member| member.nick.as_str())
+                            .collect::<Vec<_>>();
+                        nicks.sort_unstable();
+                        if nicks == expected {
+                            return true;
+                        }
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn names_reply_rebuilds_member_list_and_disconnect_clears_it() {
+        let (_directory, storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        for line in [
+            ":tester!u@h JOIN #test",
+            ":mock 353 tester = #test :@tester alice bob",
+            ":mock 353 tester = #test :carol",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(
+            wait_for_members(
+                &mut event_rx,
+                &["alice", "bob", "carol", "tester"],
+                Duration::from_secs(5)
+            )
+            .await
+        );
+
+        // bob and carol left while we weren't looking; a fresh NAMES must drop them.
+        for line in [
+            ":mock 353 tester = #test :@tester alice",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(
+            wait_for_members(&mut event_rx, &["alice", "tester"], Duration::from_secs(5)).await,
+            "stale members survived a NAMES refresh"
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        assert!(
+            wait_for_members(&mut event_rx, &[], Duration::from_secs(5)).await,
+            "members not cleared on disconnect"
+        );
+        let conversation_id: String =
+            sqlx::query_scalar("SELECT id FROM conversations WHERE name = '#test'")
+                .fetch_one(storage.pool())
+                .await
+                .expect("conversation");
+        timeout(Duration::from_secs(5), async {
+            while !storage
+                .list_members(&conversation_id)
+                .await
+                .expect("members")
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("persisted member list cleared");
+        mock_task.abort();
+    }
+
     #[tokio::test]
     async fn echo_without_msgid_does_not_duplicate_own_message() {
         let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =

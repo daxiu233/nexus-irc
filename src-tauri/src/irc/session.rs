@@ -323,6 +323,9 @@ struct ConnectionCtx {
     seen_msgids: HashSet<String>,
     seen_msgid_order: VecDeque<String>,
     batches: BatchRegistry,
+    /// Member lists being rebuilt from RPL_NAMREPLY, keyed by conversation
+    /// id; swapped in on RPL_ENDOFNAMES.
+    names_staging: HashMap<String, MemberList>,
 }
 
 impl ConnectionCtx {
@@ -351,6 +354,7 @@ impl ConnectionCtx {
             seen_msgids: HashSet::new(),
             seen_msgid_order: VecDeque::new(),
             batches: BatchRegistry::default(),
+            names_staging: HashMap::new(),
         }
     }
 
@@ -577,6 +581,8 @@ impl SessionRuntime {
             let outcome = self
                 .run_connection(stream, secrets, &mut commands, &mut stop)
                 .await;
+            // Membership is unknown while disconnected; NAMES rebuilds it.
+            self.clear_all_members();
             match outcome {
                 ConnectionOutcome::Stopped => {
                     self.status.set(ConnectionState::Disconnected, None);
@@ -1419,7 +1425,12 @@ impl SessionRuntime {
                     .joined_channels
                     .contains_key(&ctx.isupport.normalize_name(&channel));
                 let conversation = self.ensure_channel(ctx, &channel, joined);
-                let list = self.members.entry(conversation.id.clone()).or_default();
+                // The first 353 of a reply starts a fresh list; it replaces the
+                // current one on 366 so departed users don't linger.
+                let list = ctx
+                    .names_staging
+                    .entry(conversation.id.clone())
+                    .or_default();
                 for token in names.split_whitespace() {
                     if let Some(member) = MemberList::parse_names_token(token, &ctx.isupport) {
                         list.upsert(member);
@@ -1438,7 +1449,17 @@ impl SessionRuntime {
                         .joined_channels
                         .contains_key(&ctx.isupport.normalize_name(&channel));
                     let conversation = self.ensure_channel(ctx, &channel, joined);
-                    self.members.entry(conversation.id.clone()).or_default();
+                    match ctx.names_staging.remove(&conversation.id) {
+                        Some(mut fresh) => {
+                            if let Some(previous) = self.members.get(&conversation.id) {
+                                fresh.carry_over_metadata(previous);
+                            }
+                            self.members.insert(conversation.id.clone(), fresh);
+                        }
+                        None => {
+                            self.members.entry(conversation.id.clone()).or_default();
+                        }
+                    }
                     self.publish_members(&conversation);
                 }
             }
@@ -1787,6 +1808,9 @@ impl SessionRuntime {
             self.joined_channels
                 .insert(ctx.isupport.normalize_name(channel), channel.to_string());
             self.ensure_channel(ctx, channel, true);
+            // Start from an empty list; the NAMES reply that follows fills it.
+            self.members
+                .insert(conversation.id.clone(), MemberList::default());
         }
 
         let prefix = self
@@ -1849,6 +1873,8 @@ impl SessionRuntime {
             self.joined_channels
                 .remove(&ctx.isupport.normalize_name(channel));
             self.ensure_channel(ctx, channel, false);
+            self.members
+                .insert(conversation.id.clone(), MemberList::default());
         }
         if let Some(list) = self.members.get_mut(&conversation.id) {
             list.remove(&nick_key);
@@ -2124,6 +2150,8 @@ impl SessionRuntime {
             self.joined_channels
                 .remove(&ctx.isupport.normalize_name(channel));
             self.ensure_channel(ctx, channel, false);
+            self.members
+                .insert(conversation.id.clone(), MemberList::default());
         }
         self.publish_members(&conversation);
         let content = reason
@@ -2385,6 +2413,25 @@ impl SessionRuntime {
             conversation_id: conversation.id.clone(),
             members,
         });
+    }
+
+    fn clear_all_members(&mut self) {
+        let channels = self
+            .conversations
+            .values()
+            .filter(|conversation| conversation.kind == ConversationKind::Channel)
+            .filter(|conversation| {
+                self.members
+                    .get(&conversation.id)
+                    .is_some_and(|list| !list.is_empty())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for conversation in channels {
+            self.members
+                .insert(conversation.id.clone(), MemberList::default());
+            self.publish_members(&conversation);
+        }
     }
 
     fn update_member_account(

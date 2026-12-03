@@ -261,6 +261,21 @@ impl MemberList {
         Some(member)
     }
 
+    /// Copies account/away metadata (which NAMES does not carry) from a
+    /// previous list into members present in both.
+    pub fn carry_over_metadata(&mut self, previous: &MemberList) {
+        for (key, member) in &mut self.members {
+            if let Some(old) = previous.members.get(key) {
+                if member.account.is_none() {
+                    member.account = old.account.clone();
+                }
+                if member.away.is_none() {
+                    member.away = old.away;
+                }
+            }
+        }
+    }
+
     pub fn sorted(&self) -> Vec<Member> {
         self.members.values().cloned().collect()
     }
@@ -300,6 +315,31 @@ impl MemberList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuilt_names_list_keeps_account_and_away_metadata() {
+        let isupport = Isupport::default();
+        let mut previous = MemberList::default();
+        let mut alice = MemberList::parse_names_token("alice", &isupport).unwrap();
+        alice.account = Some("alice-acct".to_string());
+        alice.away = Some(true);
+        previous.upsert(alice);
+        previous.upsert(MemberList::parse_names_token("ghost", &isupport).unwrap());
+
+        let mut fresh = MemberList::default();
+        fresh.upsert(MemberList::parse_names_token("@alice", &isupport).unwrap());
+        fresh.upsert(MemberList::parse_names_token("bob", &isupport).unwrap());
+        fresh.carry_over_metadata(&previous);
+
+        let members = fresh.sorted();
+        assert_eq!(members.len(), 2);
+        assert!(fresh.get("ghost").is_none());
+        let alice = fresh.get("alice").unwrap();
+        assert_eq!(alice.prefix, "@");
+        assert_eq!(alice.account.as_deref(), Some("alice-acct"));
+        assert_eq!(alice.away, Some(true));
+        assert_eq!(fresh.get("bob").unwrap().account, None);
+    }
 
     #[test]
     fn parses_isupport_prefix_and_channel_types() {
