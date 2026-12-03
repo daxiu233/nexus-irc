@@ -44,13 +44,18 @@ export default function App() {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
 
-    void subscribeToBackendEvents().then((cleanup) => {
-      if (disposed) {
-        cleanup();
-        return;
-      }
-      unsubscribe = cleanup;
-    });
+    subscribeToBackendEvents()
+      .then((cleanup) => {
+        if (disposed) {
+          cleanup();
+          return;
+        }
+        unsubscribe = cleanup;
+      })
+      .catch((error: unknown) => {
+        console.error("Could not subscribe to backend events", error);
+        useAppStore.getState().pushToast("无法订阅后端事件，实时消息可能不会更新", "error");
+      });
 
     return () => {
       disposed = true;
