@@ -1,0 +1,78 @@
+use crate::error::{AppError, AppResult};
+use crate::events::{spawn_bridge, AppEvent, EventBus};
+use crate::irc::IrcManager;
+use crate::security::{KeychainStore, SecretStore};
+use crate::storage::Storage;
+use crate::translation::TranslationService;
+use std::sync::Arc;
+use tauri::Manager;
+
+pub struct AppState {
+    pub storage: Arc<Storage>,
+    pub irc: Arc<IrcManager>,
+    pub translation: Arc<TranslationService>,
+    pub credentials: Arc<dyn SecretStore>,
+    pub events: EventBus,
+    pub http: reqwest::Client,
+}
+
+impl AppState {
+    pub async fn initialize(app: &tauri::AppHandle) -> AppResult<Self> {
+        let app_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        std::fs::create_dir_all(&app_dir)?;
+
+        let storage = Arc::new(Storage::connect(&app_dir.join("nexusirc.db")).await?);
+        let credentials: Arc<dyn SecretStore> = Arc::new(KeychainStore::new());
+        let events = EventBus::new(1024);
+        spawn_bridge(app.clone(), events.subscribe());
+
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(AppError::from)?;
+
+        let irc = Arc::new(IrcManager::new(
+            Arc::clone(&storage),
+            Arc::clone(&credentials),
+            events.clone(),
+        ));
+        let translation = Arc::new(TranslationService::new(
+            Arc::clone(&storage),
+            Arc::clone(&credentials),
+            http.clone(),
+            events.clone(),
+        ));
+
+        let mut translation_rx = events.subscribe();
+        let translation_storage = Arc::clone(&storage);
+        let translation_service = Arc::clone(&translation);
+        tauri::async_runtime::spawn(async move {
+            while let Ok(event) = translation_rx.recv().await {
+                if let AppEvent::MessageCreated { message } = event {
+                    if message.is_history {
+                        continue;
+                    }
+                    if let Some(conversation_id) = message.conversation_id.as_deref() {
+                        if let Ok(Some(conversation)) =
+                            translation_storage.get_conversation(conversation_id).await
+                        {
+                            translation_service.enqueue_message(&message, &conversation);
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            storage,
+            irc,
+            translation,
+            credentials,
+            events,
+            http,
+        })
+    }
+}

@@ -1,0 +1,1920 @@
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    now_ms, AuthMethod, Conversation, ConversationKind, DisplayMode, Member, Message, MessageKind,
+    MessagePage, Preferences, ProviderCapabilities, ProviderConfig, ProviderKind, SearchHit,
+    ServerConfig, TranslationStatus, TranslationView,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
+};
+use sqlx::{Row, SqlitePool};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+const TRANSLATION_CACHE_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+
+const MESSAGE_TRANSLATION_JOIN: &str = r#"
+LEFT JOIN translations t ON t.id = (
+    SELECT t2.id
+    FROM translations t2
+    WHERE t2.message_id = m.id
+    ORDER BY
+        CASE t2.status
+            WHEN 'success' THEN 0
+            WHEN 'pending' THEN 1
+            WHEN 'error' THEN 2
+            WHEN 'skipped' THEN 3
+            ELSE 4
+        END,
+        t2.updated_at DESC
+    LIMIT 1
+)
+"#;
+
+const MESSAGE_COLUMNS: &str = r#"
+m.id,
+m.server_id,
+m.conversation_id,
+m.sender_nick,
+m.sender_user,
+m.sender_host,
+m.kind,
+m.content,
+m.raw_line,
+m.received_at,
+m.server_msgid,
+m.is_own,
+t.status AS translation_status,
+t.content AS translation_content,
+t.provider_id AS translation_provider_id,
+t.provider_name_snapshot AS translation_provider_name,
+t.source_lang AS translation_source_lang,
+t.target_lang AS translation_target_lang,
+t.error_code AS translation_error,
+t.model AS translation_model
+"#;
+
+#[derive(Clone)]
+pub struct Storage {
+    pool: SqlitePool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ServerSecretRefs {
+    pub server_password: Option<String>,
+    pub nick_password: Option<String>,
+    pub sasl_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageCursor {
+    pub received_at: i64,
+    pub id: String,
+}
+
+impl Storage {
+    pub async fn connect(path: &Path) -> AppResult<Self> {
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .foreign_keys(true)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(5));
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(options)
+            .await?;
+
+        static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+        MIGRATOR
+            .run(&pool)
+            .await
+            .map_err(|error| AppError::new("migration_error", error.to_string()))?;
+
+        let storage = Self { pool };
+        storage.configure_fts().await?;
+        Ok(storage)
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    async fn configure_fts(&self) -> AppResult<()> {
+        let fts_available: i64 =
+            sqlx::query_scalar("SELECT sqlite_compileoption_used('ENABLE_FTS5')")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(0);
+        if fts_available == 0 {
+            tracing::warn!("SQLite FTS5 is unavailable; message search will use LIKE fallback");
+            return Ok(());
+        }
+
+        let mut connection = self.pool.acquire().await?;
+        let _ = sqlx::query("DROP TABLE IF EXISTS temp.nexus_fts_probe")
+            .execute(&mut *connection)
+            .await;
+        let trigram_available = sqlx::query(
+            "CREATE VIRTUAL TABLE temp.nexus_fts_probe USING fts5(content, tokenize='trigram')",
+        )
+        .execute(&mut *connection)
+        .await
+        .is_ok();
+        let _ = sqlx::query("DROP TABLE IF EXISTS temp.nexus_fts_probe")
+            .execute(&mut *connection)
+            .await;
+        drop(connection);
+
+        if !trigram_available {
+            return Ok(());
+        }
+
+        let current_sql: Option<String> =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'messages_fts'")
+                .fetch_optional(&self.pool)
+                .await?;
+        if current_sql
+            .as_deref()
+            .is_some_and(|sql| sql.to_ascii_lowercase().contains("trigram"))
+        {
+            return Ok(());
+        }
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DROP TRIGGER IF EXISTS messages_fts_insert")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DROP TRIGGER IF EXISTS messages_fts_delete")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DROP TRIGGER IF EXISTS messages_fts_update")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DROP TABLE IF EXISTS messages_fts")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"
+            CREATE VIRTUAL TABLE messages_fts USING fts5(
+                content,
+                sender_nick,
+                message_id UNINDEXED,
+                conversation_id UNINDEXED,
+                tokenize = 'trigram'
+            )
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"
+            INSERT INTO messages_fts (content, sender_nick, message_id, conversation_id)
+            SELECT content, coalesce(sender_nick, ''), id, coalesce(conversation_id, '')
+            FROM messages
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"
+            CREATE TRIGGER messages_fts_insert
+            AFTER INSERT ON messages
+            BEGIN
+                INSERT INTO messages_fts (content, sender_nick, message_id, conversation_id)
+                VALUES (
+                    new.content,
+                    coalesce(new.sender_nick, ''),
+                    new.id,
+                    coalesce(new.conversation_id, '')
+                );
+            END
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"
+            CREATE TRIGGER messages_fts_delete
+            AFTER DELETE ON messages
+            BEGIN
+                DELETE FROM messages_fts WHERE message_id = old.id;
+            END
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"
+            CREATE TRIGGER messages_fts_update
+            AFTER UPDATE OF content, sender_nick, conversation_id ON messages
+            BEGIN
+                DELETE FROM messages_fts WHERE message_id = old.id;
+                INSERT INTO messages_fts (content, sender_nick, message_id, conversation_id)
+                VALUES (
+                    new.content,
+                    coalesce(new.sender_nick, ''),
+                    new.id,
+                    coalesce(new.conversation_id, '')
+                );
+            END
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_servers(&self) -> AppResult<Vec<ServerConfig>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
+                username, realname, auth_method, sasl_account, sasl_mechanism,
+                nick_password_secret_ref, server_password_secret_ref, auto_connect,
+                client_cert_path, proxy_id
+            FROM servers
+            ORDER BY name COLLATE NOCASE, id
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_server).collect()
+    }
+
+    pub async fn get_server(&self, id: &str) -> AppResult<Option<ServerConfig>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
+                username, realname, auth_method, sasl_account, sasl_mechanism,
+                nick_password_secret_ref, server_password_secret_ref, auto_connect,
+                client_cert_path, proxy_id
+            FROM servers
+            WHERE id = ?
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_server).transpose()
+    }
+
+    pub async fn save_server(&self, server: &ServerConfig) -> AppResult<ServerConfig> {
+        if server.id.trim().is_empty() {
+            return Err(AppError::invalid("server id is required"));
+        }
+        if server.host.trim().is_empty() {
+            return Err(AppError::invalid("server host is required"));
+        }
+        if server.nick.trim().is_empty() {
+            return Err(AppError::invalid("server nick is required"));
+        }
+
+        let existing = self
+            .server_secret_refs_optional(&server.id)
+            .await?
+            .unwrap_or_default();
+        let nick_password_ref = existing.nick_password.or_else(|| {
+            server
+                .has_nick_password
+                .then(|| format!("server/{}/nick_password", server.id))
+        });
+        let server_password_ref = existing.server_password.or_else(|| {
+            server
+                .has_server_password
+                .then(|| format!("server/{}/server_password", server.id))
+        });
+        let sasl_password_ref = existing.sasl_password;
+
+        let now = now_ms();
+        let alt_nicks = serde_json::to_string(&server.alt_nicks)?;
+        let tls_mode = if server.tls { "tls" } else { "none" };
+        sqlx::query(
+            r#"
+            INSERT INTO servers (
+                id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
+                username, realname, auth_method, sasl_account, sasl_mechanism,
+                sasl_password_secret_ref, nick_password_secret_ref,
+                server_password_secret_ref, client_cert_path, proxy_id, auto_connect,
+                reconnect_policy_json, created_at, updated_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                host = excluded.host,
+                port = excluded.port,
+                tls_mode = excluded.tls_mode,
+                tls_server_name = excluded.tls_server_name,
+                nick = excluded.nick,
+                alt_nicks_json = excluded.alt_nicks_json,
+                username = excluded.username,
+                realname = excluded.realname,
+                auth_method = excluded.auth_method,
+                sasl_account = excluded.sasl_account,
+                sasl_mechanism = excluded.sasl_mechanism,
+                sasl_password_secret_ref = coalesce(
+                    servers.sasl_password_secret_ref,
+                    excluded.sasl_password_secret_ref
+                ),
+                nick_password_secret_ref = coalesce(
+                    servers.nick_password_secret_ref,
+                    excluded.nick_password_secret_ref
+                ),
+                server_password_secret_ref = coalesce(
+                    servers.server_password_secret_ref,
+                    excluded.server_password_secret_ref
+                ),
+                client_cert_path = excluded.client_cert_path,
+                proxy_id = excluded.proxy_id,
+                auto_connect = excluded.auto_connect,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(&server.id)
+        .bind(&server.name)
+        .bind(&server.host)
+        .bind(i64::from(server.port))
+        .bind(tls_mode)
+        .bind(&server.tls_server_name)
+        .bind(&server.nick)
+        .bind(alt_nicks)
+        .bind(&server.username)
+        .bind(&server.realname)
+        .bind(auth_method_str(server.auth_method))
+        .bind(&server.sasl_account)
+        .bind(&server.sasl_mechanism)
+        .bind(sasl_password_ref)
+        .bind(nick_password_ref)
+        .bind(server_password_ref)
+        .bind(&server.client_cert_path)
+        .bind(&server.proxy_id)
+        .bind(i64::from(server.auto_connect))
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_server(&server.id)
+            .await?
+            .ok_or_else(|| AppError::internal("server disappeared after save"))
+    }
+
+    pub async fn delete_server(&self, id: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM servers WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn server_secret_refs(&self, id: &str) -> AppResult<ServerSecretRefs> {
+        self.server_secret_refs_optional(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("server not found"))
+    }
+
+    pub async fn set_server_secret_ref(
+        &self,
+        server_id: &str,
+        field: &str,
+        secret_ref: Option<&str>,
+    ) -> AppResult<()> {
+        let column = match field {
+            "server_password" => "server_password_secret_ref",
+            "nick_password" => "nick_password_secret_ref",
+            "sasl_password" => "sasl_password_secret_ref",
+            _ => {
+                return Err(AppError::invalid(
+                    "field must be server_password, nick_password, or sasl_password",
+                ));
+            }
+        };
+        let statement = format!("UPDATE servers SET {column} = ?, updated_at = ? WHERE id = ?");
+        let result = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(secret_ref)
+            .bind(now_ms())
+            .bind(server_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("server not found"));
+        }
+        Ok(())
+    }
+
+    async fn server_secret_refs_optional(&self, id: &str) -> AppResult<Option<ServerSecretRefs>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                server_password_secret_ref,
+                nick_password_secret_ref,
+                sasl_password_secret_ref
+            FROM servers
+            WHERE id = ?
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            Ok(ServerSecretRefs {
+                server_password: row.try_get("server_password_secret_ref")?,
+                nick_password: row.try_get("nick_password_secret_ref")?,
+                sasl_password: row.try_get("sasl_password_secret_ref")?,
+            })
+        })
+        .transpose()
+    }
+
+    pub async fn list_conversations(&self) -> AppResult<Vec<Conversation>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
+                sort_order, translation_enabled, target_lang, display_mode, provider_id,
+                context_enabled
+            FROM conversations
+            ORDER BY server_id, is_favorite DESC, sort_order, name_key
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_conversation).collect()
+    }
+
+    pub async fn get_conversation(&self, id: &str) -> AppResult<Option<Conversation>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
+                sort_order, translation_enabled, target_lang, display_mode, provider_id,
+                context_enabled
+            FROM conversations
+            WHERE id = ?
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_conversation).transpose()
+    }
+
+    pub async fn save_conversation(
+        &self,
+        conversation: &Conversation,
+    ) -> AppResult<Conversation> {
+        if conversation.id.trim().is_empty() {
+            return Err(AppError::invalid("conversation id is required"));
+        }
+        if conversation.server_id.trim().is_empty() {
+            return Err(AppError::invalid("conversation server id is required"));
+        }
+        let now = now_ms();
+        sqlx::query(
+            r#"
+            INSERT INTO conversations (
+                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
+                sort_order, translation_enabled, target_lang, display_mode, provider_id,
+                context_enabled, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                server_id = excluded.server_id,
+                kind = excluded.kind,
+                name = excluded.name,
+                name_key = excluded.name_key,
+                topic = excluded.topic,
+                is_joined = excluded.is_joined,
+                is_favorite = excluded.is_favorite,
+                sort_order = excluded.sort_order,
+                translation_enabled = excluded.translation_enabled,
+                target_lang = excluded.target_lang,
+                display_mode = excluded.display_mode,
+                provider_id = excluded.provider_id,
+                context_enabled = excluded.context_enabled,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(&conversation.id)
+        .bind(&conversation.server_id)
+        .bind(conversation_kind_str(conversation.kind))
+        .bind(&conversation.name)
+        .bind(&conversation.name_key)
+        .bind(&conversation.topic)
+        .bind(i64::from(conversation.is_joined))
+        .bind(i64::from(conversation.is_favorite))
+        .bind(conversation.sort_order)
+        .bind(i64::from(conversation.translation_enabled))
+        .bind(&conversation.target_lang)
+        .bind(display_mode_str(conversation.display_mode))
+        .bind(&conversation.provider_id)
+        .bind(i64::from(conversation.context_enabled))
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_conversation(&conversation.id)
+            .await?
+            .ok_or_else(|| AppError::internal("conversation disappeared after save"))
+    }
+
+    pub async fn update_conversation_translation(
+        &self,
+        id: &str,
+        enabled: bool,
+        target_lang: Option<&str>,
+        display_mode: &str,
+        provider_id: Option<&str>,
+        context_enabled: bool,
+    ) -> AppResult<()> {
+        if !matches!(
+            display_mode,
+            "original" | "translated" | "bilingual" | "hover"
+        ) {
+            return Err(AppError::invalid("invalid display mode"));
+        }
+        let result = sqlx::query(
+            r#"
+            UPDATE conversations
+            SET
+                translation_enabled = ?,
+                target_lang = ?,
+                display_mode = ?,
+                provider_id = ?,
+                context_enabled = ?,
+                updated_at = ?
+            WHERE id = ?
+            "#,
+        )
+        .bind(i64::from(enabled))
+        .bind(target_lang)
+        .bind(display_mode)
+        .bind(provider_id)
+        .bind(i64::from(context_enabled))
+        .bind(now_ms())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("conversation not found"));
+        }
+        Ok(())
+    }
+
+    pub async fn insert_message(&self, message: &Message) -> AppResult<()> {
+        if message.id.trim().is_empty() {
+            return Err(AppError::invalid("message id is required"));
+        }
+        if message.server_id.trim().is_empty() {
+            return Err(AppError::invalid("message server id is required"));
+        }
+        let tags_json = message
+            .raw_line
+            .as_deref()
+            .and_then(tags_json_from_raw_line);
+        sqlx::query(
+            r#"
+            INSERT INTO messages (
+                id, server_id, conversation_id, sender_nick, sender_user, sender_host,
+                kind, content, raw_line, tags_json, server_timestamp, received_at,
+                server_msgid, reply_to_id, is_own, is_deleted
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, 0)
+            ON CONFLICT(id) DO UPDATE SET
+                server_id = excluded.server_id,
+                conversation_id = excluded.conversation_id,
+                sender_nick = excluded.sender_nick,
+                sender_user = excluded.sender_user,
+                sender_host = excluded.sender_host,
+                kind = excluded.kind,
+                content = excluded.content,
+                raw_line = coalesce(excluded.raw_line, messages.raw_line),
+                tags_json = coalesce(excluded.tags_json, messages.tags_json),
+                received_at = excluded.received_at,
+                server_msgid = coalesce(excluded.server_msgid, messages.server_msgid),
+                is_own = excluded.is_own
+            "#,
+        )
+        .bind(&message.id)
+        .bind(&message.server_id)
+        .bind(&message.conversation_id)
+        .bind(&message.sender)
+        .bind(&message.sender_user)
+        .bind(&message.sender_host)
+        .bind(message_kind_str(message.kind))
+        .bind(&message.content)
+        .bind(&message.raw_line)
+        .bind(tags_json)
+        .bind(message.timestamp)
+        .bind(&message.server_msgid)
+        .bind(i64::from(message.is_own))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_message(&self, id: &str) -> AppResult<Option<Message>> {
+        let sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m {MESSAGE_TRANSLATION_JOIN} WHERE m.id = ?"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(row_to_message).transpose()
+    }
+
+    pub async fn list_messages(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        before: Option<i64>,
+    ) -> AppResult<MessagePage> {
+        self.list_messages_inner(conversation_id, limit, before, None)
+            .await
+    }
+
+    pub async fn list_messages_with_cursor(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        cursor: Option<&MessageCursor>,
+    ) -> AppResult<MessagePage> {
+        self.list_messages_inner(conversation_id, limit, None, cursor)
+            .await
+    }
+
+    async fn list_messages_inner(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        before: Option<i64>,
+        cursor: Option<&MessageCursor>,
+    ) -> AppResult<MessagePage> {
+        let limit = limit.clamp(1, 500);
+        let mut sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m {MESSAGE_TRANSLATION_JOIN}
+             WHERE m.conversation_id = ? AND m.is_deleted = 0"
+        );
+        if cursor.is_some() {
+            sql.push_str(" AND (m.received_at < ? OR (m.received_at = ? AND m.id < ?))");
+        } else if before.is_some() {
+            sql.push_str(" AND m.received_at < ?");
+        }
+        sql.push_str(" ORDER BY m.received_at DESC, m.id DESC LIMIT ?");
+
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(conversation_id);
+        if let Some(cursor) = cursor {
+            query = query
+                .bind(cursor.received_at)
+                .bind(cursor.received_at)
+                .bind(&cursor.id);
+        } else if let Some(before) = before {
+            query = query.bind(before);
+        }
+        let rows = query.bind(i64::from(limit) + 1).fetch_all(&self.pool).await?;
+
+        let has_more = rows.len() > limit as usize;
+        let messages = rows
+            .iter()
+            .take(limit as usize)
+            .map(row_to_message)
+            .collect::<AppResult<Vec<_>>>()?;
+        Ok(MessagePage { messages, has_more })
+    }
+
+    pub async fn search_messages(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.clamp(1, 200);
+
+        if query.chars().count() >= 3 {
+            let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
+            let sql = format!(
+                r#"
+                SELECT {MESSAGE_COLUMNS}, c.name AS conversation_name, s.name AS server_name
+                FROM messages_fts f
+                JOIN messages m ON m.id = f.message_id
+                LEFT JOIN conversations c ON c.id = m.conversation_id
+                JOIN servers s ON s.id = m.server_id
+                {MESSAGE_TRANSLATION_JOIN}
+                WHERE messages_fts MATCH ? AND m.is_deleted = 0
+                ORDER BY m.received_at DESC, m.id DESC
+                LIMIT ?
+                "#
+            );
+            match sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(fts_query)
+                .bind(i64::from(limit))
+                .fetch_all(&self.pool)
+                .await
+            {
+                Ok(rows) if !rows.is_empty() => {
+                    return rows.iter().map(row_to_search_hit).collect();
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "FTS search failed; using LIKE fallback");
+                }
+            }
+        }
+
+        self.search_messages_like(query, limit).await
+    }
+
+    async fn search_messages_like(
+        &self,
+        query: &str,
+        limit: u32,
+    ) -> AppResult<Vec<SearchHit>> {
+        let sql = format!(
+            r#"
+            SELECT {MESSAGE_COLUMNS}, c.name AS conversation_name, s.name AS server_name
+            FROM messages m
+            LEFT JOIN conversations c ON c.id = m.conversation_id
+            JOIN servers s ON s.id = m.server_id
+            {MESSAGE_TRANSLATION_JOIN}
+            WHERE m.is_deleted = 0
+              AND (
+                instr(lower(m.content), lower(?)) > 0
+                OR instr(lower(coalesce(m.sender_nick, '')), lower(?)) > 0
+              )
+            ORDER BY m.received_at DESC, m.id DESC
+            LIMIT ?
+            "#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(query)
+            .bind(query)
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(row_to_search_hit).collect()
+    }
+
+    pub async fn update_message_translation(
+        &self,
+        message_id: &str,
+        translation: &TranslationView,
+    ) -> AppResult<()> {
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM messages WHERE id = ?")
+            .bind(message_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        if exists.is_none() {
+            return Err(AppError::not_found("message not found"));
+        }
+
+        let provider_id = translation.provider_id.as_deref();
+        let provider_key = provider_id
+            .or(translation.provider_name.as_deref())
+            .unwrap_or("none");
+        let target_lang = translation.target_lang.as_deref().unwrap_or("");
+        let error = translation.error.as_deref().map(truncate);
+        let now = now_ms();
+        sqlx::query(
+            r#"
+            INSERT INTO translations (
+                id, message_id, provider_id, provider_key, provider_name_snapshot,
+                source_lang, target_lang, content, status, error_code, model,
+                context_hash, attempts, next_retry_at, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 1, NULL, ?, ?)
+            ON CONFLICT(message_id, provider_key, target_lang, context_hash) DO UPDATE SET
+                provider_id = excluded.provider_id,
+                provider_name_snapshot = excluded.provider_name_snapshot,
+                source_lang = excluded.source_lang,
+                content = excluded.content,
+                status = excluded.status,
+                error_code = excluded.error_code,
+                model = excluded.model,
+                attempts = translations.attempts + 1,
+                next_retry_at = NULL,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(message_id)
+        .bind(provider_id)
+        .bind(provider_key)
+        .bind(&translation.provider_name)
+        .bind(&translation.source_lang)
+        .bind(target_lang)
+        .bind(&translation.content)
+        .bind(translation_status_str(translation.status))
+        .bind(error)
+        .bind(&translation.model)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_members(&self, conversation_id: &str) -> AppResult<Vec<Member>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT nick, nick_key, prefix, account, away
+            FROM conversation_members
+            WHERE conversation_id = ?
+            ORDER BY nick_key
+            "#,
+        )
+        .bind(conversation_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let away: Option<i64> = row.try_get("away")?;
+                Ok(Member {
+                    nick: row.try_get("nick")?,
+                    nick_key: row.try_get("nick_key")?,
+                    prefix: row.try_get("prefix")?,
+                    account: row.try_get("account")?,
+                    away: away.map(|value| value != 0),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn replace_members(
+        &self,
+        conversation_id: &str,
+        members: &[Member],
+    ) -> AppResult<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM conversation_members WHERE conversation_id = ?")
+            .bind(conversation_id)
+            .execute(&mut *tx)
+            .await?;
+        for member in members {
+            sqlx::query(
+                r#"
+                INSERT INTO conversation_members (
+                    conversation_id, nick, nick_key, prefix, account, away, last_seen
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                "#,
+            )
+            .bind(conversation_id)
+            .bind(&member.nick)
+            .bind(&member.nick_key)
+            .bind(&member.prefix)
+            .bind(&member.account)
+            .bind(member.away.map(i64::from))
+            .bind(now_ms())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_providers(&self) -> AppResult<Vec<ProviderConfig>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, kind, name, base_url, model, enabled, is_default, is_fallback,
+                config_json, secret_ref
+            FROM translation_providers
+            ORDER BY is_default DESC, is_fallback DESC, name COLLATE NOCASE, id
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_provider).collect()
+    }
+
+    pub async fn get_provider(&self, id: &str) -> AppResult<Option<ProviderConfig>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, kind, name, base_url, model, enabled, is_default, is_fallback,
+                config_json, secret_ref
+            FROM translation_providers
+            WHERE id = ?
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_provider).transpose()
+    }
+
+    pub async fn save_provider(&self, provider: &ProviderConfig) -> AppResult<ProviderConfig> {
+        if provider.id.trim().is_empty() {
+            return Err(AppError::invalid("provider id is required"));
+        }
+        if provider.name.trim().is_empty() {
+            return Err(AppError::invalid("provider name is required"));
+        }
+        let existing_secret = self.provider_secret_ref_optional(&provider.id).await?;
+        let secret_ref = existing_secret.or_else(|| {
+            provider
+                .has_secret
+                .then(|| format!("provider/{}/api_key", provider.id))
+        });
+        let now = now_ms();
+        let config_json = serde_json::to_string(&provider.config)?;
+        sqlx::query(
+            r#"
+            INSERT INTO translation_providers (
+                id, kind, name, base_url, model, enabled, is_default, is_fallback,
+                config_json, secret_ref, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                name = excluded.name,
+                base_url = excluded.base_url,
+                model = excluded.model,
+                enabled = excluded.enabled,
+                is_default = excluded.is_default,
+                is_fallback = excluded.is_fallback,
+                config_json = excluded.config_json,
+                secret_ref = coalesce(
+                    translation_providers.secret_ref,
+                    excluded.secret_ref
+                ),
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(&provider.id)
+        .bind(provider_kind_str(provider.kind))
+        .bind(&provider.name)
+        .bind(&provider.base_url)
+        .bind(&provider.model)
+        .bind(i64::from(provider.enabled))
+        .bind(i64::from(provider.is_default))
+        .bind(i64::from(provider.is_fallback))
+        .bind(config_json)
+        .bind(secret_ref)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_provider(&provider.id)
+            .await?
+            .ok_or_else(|| AppError::internal("provider disappeared after save"))
+    }
+
+    pub async fn delete_provider(&self, id: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM translation_providers WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn provider_secret_ref(&self, id: &str) -> AppResult<Option<String>> {
+        let row: Option<Option<String>> =
+            sqlx::query_scalar("SELECT secret_ref FROM translation_providers WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        row.ok_or_else(|| AppError::not_found("provider not found"))
+    }
+
+    pub async fn set_provider_secret_ref(
+        &self,
+        provider_id: &str,
+        secret_ref: Option<&str>,
+    ) -> AppResult<()> {
+        let result = sqlx::query(
+            "UPDATE translation_providers SET secret_ref = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(secret_ref)
+        .bind(now_ms())
+        .bind(provider_id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("provider not found"));
+        }
+        Ok(())
+    }
+
+    async fn provider_secret_ref_optional(&self, id: &str) -> AppResult<Option<String>> {
+        let row: Option<Option<String>> =
+            sqlx::query_scalar("SELECT secret_ref FROM translation_providers WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.flatten())
+    }
+
+    pub async fn get_preferences(&self) -> AppResult<Preferences> {
+        let default = serde_json::to_value(Preferences::default())?;
+        let mut object = default
+            .as_object()
+            .cloned()
+            .ok_or_else(|| AppError::internal("preferences defaults are not an object"))?;
+        let rows = sqlx::query("SELECT key, value_json FROM preferences")
+            .fetch_all(&self.pool)
+            .await?;
+        for row in rows {
+            let key: String = row.try_get("key")?;
+            let raw: String = row.try_get("value_json")?;
+            let value: Value = serde_json::from_str(&raw)?;
+            object.insert(key, value);
+        }
+        Ok(serde_json::from_value(Value::Object(object))?)
+    }
+
+    pub async fn save_preferences(&self, preferences: &Preferences) -> AppResult<()> {
+        let value = serde_json::to_value(preferences)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| AppError::internal("preferences are not an object"))?;
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        for (key, value) in object {
+            sqlx::query(
+                r#"
+                INSERT INTO preferences (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                "#,
+            )
+            .bind(key)
+            .bind(serde_json::to_string(value)?)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn cache_translation(
+        &self,
+        cache_key: &str,
+        source_text: &str,
+        source_lang: Option<&str>,
+        target_lang: &str,
+        provider_id: &str,
+        model: Option<&str>,
+        translated_text: &str,
+    ) -> AppResult<()> {
+        let now = now_ms();
+        sqlx::query(
+            r#"
+            INSERT INTO translation_cache (
+                cache_key, provider_id, source_text, source_lang, target_lang,
+                model, translated_text, created_at, expires_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                source_text = excluded.source_text,
+                source_lang = excluded.source_lang,
+                target_lang = excluded.target_lang,
+                provider_id = excluded.provider_id,
+                model = excluded.model,
+                translated_text = excluded.translated_text,
+                expires_at = excluded.expires_at
+            "#,
+        )
+        .bind(cache_key)
+        .bind(provider_id)
+        .bind(source_text)
+        .bind(source_lang)
+        .bind(target_lang)
+        .bind(model)
+        .bind(translated_text)
+        .bind(now)
+        .bind(now.saturating_add(TRANSLATION_CACHE_TTL_MS))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_cached_translation(&self, cache_key: &str) -> AppResult<Option<String>> {
+        let now = now_ms();
+        let row: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT translated_text
+            FROM translation_cache
+            WHERE cache_key = ?
+              AND (expires_at IS NULL OR expires_at > ?)
+            "#,
+        )
+        .bind(cache_key)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    pub async fn record_provider_usage(
+        &self,
+        provider_id: &str,
+        characters: u64,
+        requests: u64,
+        errors: u64,
+    ) -> AppResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO provider_usage (
+                provider_id, day, characters, requests, errors
+            )
+            VALUES (?, date('now'), ?, ?, ?)
+            ON CONFLICT(provider_id, day) DO UPDATE SET
+                characters = provider_usage.characters + excluded.characters,
+                requests = provider_usage.requests + excluded.requests,
+                errors = provider_usage.errors + excluded.errors
+            "#,
+        )
+        .bind(provider_id)
+        .bind(characters.min(i64::MAX as u64) as i64)
+        .bind(requests.min(i64::MAX as u64) as i64)
+        .bind(errors.min(i64::MAX as u64) as i64)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+pub fn capabilities_for_kind(kind: ProviderKind) -> ProviderCapabilities {
+    match kind {
+        ProviderKind::DeepL => ProviderCapabilities {
+            detection: true,
+            glossary: true,
+            context: true,
+            max_chars_per_request: Some(128_000),
+            max_requests_per_minute: None,
+        },
+        ProviderKind::GoogleCloud => ProviderCapabilities {
+            detection: true,
+            glossary: false,
+            context: false,
+            max_chars_per_request: Some(30_000),
+            max_requests_per_minute: None,
+        },
+        ProviderKind::OpenAi => ProviderCapabilities {
+            detection: false,
+            glossary: false,
+            context: true,
+            max_chars_per_request: Some(32_000),
+            max_requests_per_minute: None,
+        },
+        ProviderKind::OpenAiCompatible => ProviderCapabilities {
+            detection: false,
+            glossary: false,
+            context: true,
+            max_chars_per_request: Some(32_000),
+            max_requests_per_minute: None,
+        },
+        ProviderKind::Ollama => ProviderCapabilities {
+            detection: false,
+            glossary: false,
+            context: true,
+            max_chars_per_request: None,
+            max_requests_per_minute: None,
+        },
+        ProviderKind::LibreTranslate => ProviderCapabilities {
+            detection: true,
+            glossary: false,
+            context: false,
+            max_chars_per_request: None,
+            max_requests_per_minute: None,
+        },
+    }
+}
+
+fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
+    let alt_nicks_json: String = row.try_get("alt_nicks_json")?;
+    let alt_nicks: Vec<String> = serde_json::from_str(&alt_nicks_json)?;
+    let tls_mode: String = row.try_get("tls_mode")?;
+    let auth_method: String = row.try_get("auth_method")?;
+    let nick_password_ref: Option<String> = row.try_get("nick_password_secret_ref")?;
+    let server_password_ref: Option<String> = row.try_get("server_password_secret_ref")?;
+    let port: i64 = row.try_get("port")?;
+    Ok(ServerConfig {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        host: row.try_get("host")?,
+        port: port.try_into().unwrap_or(0),
+        tls: tls_mode != "none",
+        tls_server_name: row.try_get("tls_server_name")?,
+        nick: row.try_get("nick")?,
+        alt_nicks,
+        username: row.try_get("username")?,
+        realname: row.try_get("realname")?,
+        auth_method: auth_method_from_str(&auth_method),
+        sasl_account: row.try_get("sasl_account")?,
+        sasl_mechanism: row.try_get("sasl_mechanism")?,
+        has_nick_password: nick_password_ref.is_some(),
+        has_server_password: server_password_ref.is_some(),
+        auto_connect: row.try_get::<i64, _>("auto_connect")? != 0,
+        client_cert_path: row.try_get("client_cert_path")?,
+        proxy_id: row.try_get("proxy_id")?,
+    })
+}
+
+fn row_to_conversation(row: &sqlx::sqlite::SqliteRow) -> AppResult<Conversation> {
+    let kind: String = row.try_get("kind")?;
+    let display_mode: String = row.try_get("display_mode")?;
+    Ok(Conversation {
+        id: row.try_get("id")?,
+        server_id: row.try_get("server_id")?,
+        kind: conversation_kind_from_str(&kind),
+        name: row.try_get("name")?,
+        name_key: row.try_get("name_key")?,
+        topic: row.try_get("topic")?,
+        is_joined: row.try_get::<i64, _>("is_joined")? != 0,
+        is_favorite: row.try_get::<i64, _>("is_favorite")? != 0,
+        sort_order: row.try_get("sort_order")?,
+        unread_count: 0,
+        mention_count: 0,
+        translation_enabled: row.try_get::<i64, _>("translation_enabled")? != 0,
+        target_lang: row.try_get("target_lang")?,
+        display_mode: display_mode_from_str(&display_mode),
+        provider_id: row.try_get("provider_id")?,
+        context_enabled: row.try_get::<i64, _>("context_enabled")? != 0,
+    })
+}
+
+fn row_to_message(row: &sqlx::sqlite::SqliteRow) -> AppResult<Message> {
+    let kind: String = row.try_get("kind")?;
+    let translation_status: Option<String> = row.try_get("translation_status")?;
+    let translation = translation_status
+        .map(|status| {
+            Ok::<_, sqlx::Error>(TranslationView {
+                status: translation_status_from_str(&status),
+                content: row.try_get("translation_content")?,
+                provider_id: row.try_get("translation_provider_id")?,
+                provider_name: row.try_get("translation_provider_name")?,
+                source_lang: row.try_get("translation_source_lang")?,
+                target_lang: row.try_get("translation_target_lang")?,
+                error: row.try_get("translation_error")?,
+                model: row.try_get("translation_model")?,
+            })
+        })
+        .transpose()?;
+
+    Ok(Message {
+        id: row.try_get("id")?,
+        server_id: row.try_get("server_id")?,
+        conversation_id: row.try_get("conversation_id")?,
+        sender: row.try_get("sender_nick")?,
+        sender_user: row.try_get("sender_user")?,
+        sender_host: row.try_get("sender_host")?,
+        kind: message_kind_from_str(&kind),
+        content: row.try_get("content")?,
+        raw_line: row.try_get("raw_line")?,
+        timestamp: row.try_get("received_at")?,
+        server_msgid: row.try_get("server_msgid")?,
+        is_own: row.try_get::<i64, _>("is_own")? != 0,
+        is_history: false,
+        translation,
+    })
+}
+
+fn row_to_search_hit(row: &sqlx::sqlite::SqliteRow) -> AppResult<SearchHit> {
+    Ok(SearchHit {
+        message: row_to_message(row)?,
+        conversation_name: row
+            .try_get::<Option<String>, _>("conversation_name")?
+            .unwrap_or_default(),
+        server_name: row.try_get("server_name")?,
+    })
+}
+
+fn row_to_provider(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProviderConfig> {
+    let kind: String = row.try_get("kind")?;
+    let kind = provider_kind_from_str(&kind);
+    let config_json: String = row.try_get("config_json")?;
+    let config = serde_json::from_str(&config_json).unwrap_or_else(|_| Value::Object(Map::new()));
+    let secret_ref: Option<String> = row.try_get("secret_ref")?;
+    Ok(ProviderConfig {
+        id: row.try_get("id")?,
+        kind,
+        name: row.try_get("name")?,
+        base_url: row.try_get("base_url")?,
+        model: row.try_get("model")?,
+        enabled: row.try_get::<i64, _>("enabled")? != 0,
+        is_default: row.try_get::<i64, _>("is_default")? != 0,
+        is_fallback: row.try_get::<i64, _>("is_fallback")? != 0,
+        has_secret: secret_ref.is_some(),
+        config,
+        capabilities: capabilities_for_kind(kind),
+    })
+}
+
+fn auth_method_str(value: AuthMethod) -> &'static str {
+    match value {
+        AuthMethod::None => "none",
+        AuthMethod::SaslPlain => "sasl_plain",
+        AuthMethod::SaslExternal => "sasl_external",
+        AuthMethod::NickServ => "nickserv",
+        AuthMethod::ServerPass => "server_pass",
+    }
+}
+
+fn auth_method_from_str(value: &str) -> AuthMethod {
+    match value {
+        "sasl_plain" => AuthMethod::SaslPlain,
+        "sasl_external" => AuthMethod::SaslExternal,
+        "nickserv" => AuthMethod::NickServ,
+        "server_pass" => AuthMethod::ServerPass,
+        _ => AuthMethod::None,
+    }
+}
+
+fn conversation_kind_str(value: ConversationKind) -> &'static str {
+    match value {
+        ConversationKind::Channel => "channel",
+        ConversationKind::Dm => "dm",
+    }
+}
+
+fn conversation_kind_from_str(value: &str) -> ConversationKind {
+    match value {
+        "dm" => ConversationKind::Dm,
+        _ => ConversationKind::Channel,
+    }
+}
+
+fn display_mode_str(value: DisplayMode) -> &'static str {
+    match value {
+        DisplayMode::Original => "original",
+        DisplayMode::Translated => "translated",
+        DisplayMode::Bilingual => "bilingual",
+        DisplayMode::Hover => "hover",
+    }
+}
+
+fn display_mode_from_str(value: &str) -> DisplayMode {
+    match value {
+        "original" => DisplayMode::Original,
+        "translated" => DisplayMode::Translated,
+        "hover" => DisplayMode::Hover,
+        _ => DisplayMode::Bilingual,
+    }
+}
+
+fn message_kind_str(value: MessageKind) -> &'static str {
+    match value {
+        MessageKind::Privmsg => "privmsg",
+        MessageKind::Notice => "notice",
+        MessageKind::Action => "action",
+        MessageKind::Join => "join",
+        MessageKind::Part => "part",
+        MessageKind::Quit => "quit",
+        MessageKind::Nick => "nick",
+        MessageKind::Mode => "mode",
+        MessageKind::Topic => "topic",
+        MessageKind::Kick => "kick",
+        MessageKind::Server => "server",
+        MessageKind::Error => "error",
+        MessageKind::Ctcp => "ctcp",
+    }
+}
+
+fn message_kind_from_str(value: &str) -> MessageKind {
+    match value {
+        "notice" => MessageKind::Notice,
+        "action" => MessageKind::Action,
+        "join" => MessageKind::Join,
+        "part" => MessageKind::Part,
+        "quit" => MessageKind::Quit,
+        "nick" => MessageKind::Nick,
+        "mode" => MessageKind::Mode,
+        "topic" => MessageKind::Topic,
+        "kick" => MessageKind::Kick,
+        "server" => MessageKind::Server,
+        "error" => MessageKind::Error,
+        "ctcp" => MessageKind::Ctcp,
+        _ => MessageKind::Privmsg,
+    }
+}
+
+fn translation_status_str(value: TranslationStatus) -> &'static str {
+    match value {
+        TranslationStatus::Pending => "pending",
+        TranslationStatus::Success => "success",
+        TranslationStatus::Error => "error",
+        TranslationStatus::Cancelled => "cancelled",
+        TranslationStatus::Skipped => "skipped",
+    }
+}
+
+fn translation_status_from_str(value: &str) -> TranslationStatus {
+    match value {
+        "success" => TranslationStatus::Success,
+        "error" => TranslationStatus::Error,
+        "cancelled" => TranslationStatus::Cancelled,
+        "skipped" => TranslationStatus::Skipped,
+        _ => TranslationStatus::Pending,
+    }
+}
+
+fn provider_kind_str(value: ProviderKind) -> &'static str {
+    match value {
+        ProviderKind::DeepL => "deepl",
+        ProviderKind::GoogleCloud => "google_cloud",
+        ProviderKind::OpenAi => "openai",
+        ProviderKind::OpenAiCompatible => "openai_compatible",
+        ProviderKind::Ollama => "ollama",
+        ProviderKind::LibreTranslate => "libretranslate",
+    }
+}
+
+fn provider_kind_from_str(value: &str) -> ProviderKind {
+    match value {
+        "google_cloud" => ProviderKind::GoogleCloud,
+        "openai" => ProviderKind::OpenAi,
+        "openai_compatible" => ProviderKind::OpenAiCompatible,
+        "ollama" => ProviderKind::Ollama,
+        "libretranslate" => ProviderKind::LibreTranslate,
+        _ => ProviderKind::DeepL,
+    }
+}
+
+fn truncate(value: &str) -> String {
+    value.chars().take(1_000).collect()
+}
+
+fn tags_json_from_raw_line(raw_line: &str) -> Option<String> {
+    let tags = raw_line.trim_start().strip_prefix('@')?;
+    let tags = tags.split_whitespace().next()?;
+    if tags.is_empty() {
+        return None;
+    }
+    let mut object = Map::new();
+    for tag in tags.split(';') {
+        if tag.is_empty() {
+            continue;
+        }
+        let (key, value) = match tag.split_once('=') {
+            Some((key, value)) => (key, unescape_tag_value(value)),
+            None => (tag, String::new()),
+        };
+        if !key.is_empty() {
+            object.insert(key.to_string(), Value::String(value));
+        }
+    }
+    serde_json::to_string(&Value::Object(object)).ok()
+}
+
+fn unescape_tag_value(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            output.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some(':') => output.push(';'),
+            Some('s') => output.push(' '),
+            Some('\\') => output.push('\\'),
+            Some('r') => output.push('\r'),
+            Some('n') => output.push('\n'),
+            Some(other) => {
+                output.push('\\');
+                output.push(other);
+            }
+            None => output.push('\\'),
+        }
+    }
+    output
+}
+
+pub type SharedStorage = Arc<Storage>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    async fn test_storage() -> (TempDir, Storage) {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        (directory, storage)
+    }
+
+    fn sample_server(id: &str) -> ServerConfig {
+        ServerConfig {
+            id: id.to_string(),
+            name: "Test server".to_string(),
+            host: "irc.example.test".to_string(),
+            port: 6697,
+            tls: true,
+            tls_server_name: Some("irc.example.test".to_string()),
+            nick: "tester".to_string(),
+            alt_nicks: vec!["tester_".to_string(), "tester__".to_string()],
+            username: "tester".to_string(),
+            realname: "Nexus Tester".to_string(),
+            auth_method: AuthMethod::SaslPlain,
+            sasl_account: Some("tester".to_string()),
+            sasl_mechanism: Some("PLAIN".to_string()),
+            has_nick_password: false,
+            has_server_password: false,
+            auto_connect: true,
+            client_cert_path: None,
+            proxy_id: None,
+        }
+    }
+
+    fn sample_provider(id: &str) -> ProviderConfig {
+        ProviderConfig {
+            id: id.to_string(),
+            kind: ProviderKind::OpenAiCompatible,
+            name: "Local model".to_string(),
+            base_url: Some("http://127.0.0.1:11434/v1".to_string()),
+            model: Some("test-model".to_string()),
+            enabled: true,
+            is_default: true,
+            is_fallback: false,
+            has_secret: false,
+            config: serde_json::json!({"headers": {"X-Test": "yes"}}),
+            capabilities: ProviderCapabilities::default(),
+        }
+    }
+
+    fn sample_conversation(server_id: &str, provider_id: Option<&str>) -> Conversation {
+        Conversation {
+            id: "conversation-1".to_string(),
+            server_id: server_id.to_string(),
+            kind: ConversationKind::Channel,
+            name: "#rust".to_string(),
+            name_key: "#rust".to_string(),
+            topic: Some("Rust".to_string()),
+            is_joined: true,
+            is_favorite: false,
+            sort_order: 0,
+            unread_count: 0,
+            mention_count: 0,
+            translation_enabled: true,
+            target_lang: Some("en".to_string()),
+            display_mode: DisplayMode::Bilingual,
+            provider_id: provider_id.map(str::to_string),
+            context_enabled: false,
+        }
+    }
+
+    fn sample_message(id: &str, timestamp: i64, content: &str) -> Message {
+        Message {
+            id: id.to_string(),
+            server_id: "server-1".to_string(),
+            conversation_id: Some("conversation-1".to_string()),
+            sender: Some("alice".to_string()),
+            sender_user: Some("alice".to_string()),
+            sender_host: Some("example.test".to_string()),
+            kind: MessageKind::Privmsg,
+            content: content.to_string(),
+            raw_line: Some(format!(
+                "@msgid=abc;+draft/reply=parent :alice!alice@example.test PRIVMSG #rust :{content}"
+            )),
+            timestamp,
+            server_msgid: Some(format!("msgid-{id}")),
+            is_own: false,
+            is_history: false,
+            translation: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn migrations_create_schema_and_preferences_defaults() {
+        let (_directory, storage) = test_storage().await;
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+        )
+        .fetch_all(storage.pool())
+        .await
+        .expect("tables");
+        for expected in [
+            "proxy_configs",
+            "translation_providers",
+            "servers",
+            "conversations",
+            "conversation_members",
+            "messages",
+            "translations",
+            "translation_cache",
+            "preferences",
+            "notification_rules",
+            "provider_usage",
+            "messages_fts",
+        ] {
+            assert!(tables.iter().any(|table| table == expected), "{expected}");
+        }
+
+        let preferences = storage.get_preferences().await.expect("preferences");
+        assert_eq!(preferences.ui_language, "zh-CN");
+        assert!(preferences.send_on_enter);
+    }
+
+    #[tokio::test]
+    async fn server_and_provider_secret_roundtrip() {
+        let (_directory, storage) = test_storage().await;
+        let mut server = sample_server("server-1");
+        server.has_server_password = true;
+        server.has_nick_password = true;
+        let saved = storage.save_server(&server).await.expect("save server");
+        assert!(saved.has_server_password);
+        assert!(saved.has_nick_password);
+        assert_eq!(saved.alt_nicks, vec!["tester_", "tester__"]);
+
+        let refs = storage
+            .server_secret_refs("server-1")
+            .await
+            .expect("secret refs");
+        assert_eq!(
+            refs.server_password.as_deref(),
+            Some("server/server-1/server_password")
+        );
+        assert_eq!(
+            refs.nick_password.as_deref(),
+            Some("server/server-1/nick_password")
+        );
+
+        let mut updated = saved.clone();
+        updated.name = "Renamed".to_string();
+        updated.has_server_password = false;
+        updated.has_nick_password = false;
+        let updated = storage.save_server(&updated).await.expect("update server");
+        assert!(updated.has_server_password);
+        assert!(updated.has_nick_password);
+        assert_eq!(updated.name, "Renamed");
+
+        storage
+            .set_server_secret_ref("server-1", "sasl_password", Some("keyring://sasl"))
+            .await
+            .expect("set sasl ref");
+        let refs = storage
+            .server_secret_refs("server-1")
+            .await
+            .expect("secret refs");
+        assert_eq!(refs.sasl_password.as_deref(), Some("keyring://sasl"));
+
+        storage
+            .set_server_secret_ref("server-1", "server_password", None)
+            .await
+            .expect("clear server password");
+        let loaded = storage
+            .get_server("server-1")
+            .await
+            .expect("get server")
+            .expect("server");
+        assert!(!loaded.has_server_password);
+
+        let mut provider = sample_provider("provider-1");
+        provider.has_secret = true;
+        let saved = storage.save_provider(&provider).await.expect("save provider");
+        assert!(saved.has_secret);
+        assert_eq!(
+            storage
+                .provider_secret_ref("provider-1")
+                .await
+                .expect("provider ref")
+                .as_deref(),
+            Some("provider/provider-1/api_key")
+        );
+        assert_eq!(saved.capabilities.max_chars_per_request, Some(32_000));
+        assert!(saved.capabilities.context);
+
+        let mut updated = saved.clone();
+        updated.has_secret = false;
+        updated.name = "Updated provider".to_string();
+        let updated = storage.save_provider(&updated).await.expect("update provider");
+        assert!(updated.has_secret);
+        storage
+            .set_provider_secret_ref("provider-1", None)
+            .await
+            .expect("clear provider secret");
+        let loaded = storage
+            .get_provider("provider-1")
+            .await
+            .expect("get provider")
+            .expect("provider");
+        assert!(!loaded.has_secret);
+        assert_eq!(loaded.name, "Updated provider");
+    }
+
+    #[tokio::test]
+    async fn messages_paginate_search_and_keep_translation_separate() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        storage
+            .save_conversation(&sample_conversation("server-1", None))
+            .await
+            .expect("conversation");
+
+        storage
+            .insert_message(&sample_message("message-1", 100, "hello world"))
+            .await
+            .expect("message 1");
+        storage
+            .insert_message(&sample_message("message-2", 200, "你好，世界"))
+            .await
+            .expect("message 2");
+        storage
+            .insert_message(&sample_message("message-3", 300, "another hello"))
+            .await
+            .expect("message 3");
+
+        let page = storage
+            .list_messages("conversation-1", 2, None)
+            .await
+            .expect("page");
+        assert_eq!(page.messages.len(), 2);
+        assert!(page.has_more);
+        assert_eq!(page.messages[0].id, "message-3");
+        assert_eq!(page.messages[1].id, "message-2");
+        assert!(page.messages[0].raw_line.as_deref().unwrap().contains("@msgid=abc"));
+
+        let tags_json: String =
+            sqlx::query_scalar("SELECT tags_json FROM messages WHERE id = 'message-1'")
+                .fetch_one(storage.pool())
+                .await
+                .expect("tags");
+        assert!(tags_json.contains("draft/reply"));
+
+        let next = storage
+            .list_messages("conversation-1", 2, Some(200))
+            .await
+            .expect("next page");
+        assert_eq!(next.messages.len(), 1);
+        assert_eq!(next.messages[0].id, "message-1");
+
+        let cursor = MessageCursor {
+            received_at: 200,
+            id: "message-2".to_string(),
+        };
+        let cursor_page = storage
+            .list_messages_with_cursor("conversation-1", 2, Some(&cursor))
+            .await
+            .expect("cursor page");
+        assert_eq!(cursor_page.messages.len(), 1);
+        assert_eq!(cursor_page.messages[0].id, "message-1");
+
+        let english = storage.search_messages("hello", 10).await.expect("search");
+        assert_eq!(english.len(), 2);
+        let chinese = storage.search_messages("世界", 10).await.expect("search zh");
+        assert_eq!(chinese.len(), 1);
+        assert_eq!(chinese[0].message.id, "message-2");
+        assert_eq!(chinese[0].conversation_name, "#rust");
+
+        let translation = TranslationView {
+            status: TranslationStatus::Success,
+            content: Some("Hello, world".to_string()),
+            provider_id: None,
+            provider_name: Some("Manual".to_string()),
+            source_lang: Some("zh".to_string()),
+            target_lang: Some("en".to_string()),
+            error: None,
+            model: Some("test-model".to_string()),
+        };
+        storage
+            .update_message_translation("message-2", &translation)
+            .await
+            .expect("translation");
+        let message = storage
+            .get_message("message-2")
+            .await
+            .expect("get message")
+            .expect("message");
+        assert_eq!(message.content, "你好，世界");
+        assert_eq!(
+            message.translation.expect("translation").content.as_deref(),
+            Some("Hello, world")
+        );
+    }
+
+    #[tokio::test]
+    async fn translation_cache_expiry_and_usage_upsert() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_provider(&sample_provider("provider-1"))
+            .await
+            .expect("provider");
+        storage
+            .cache_translation(
+                "cache-key",
+                "hello",
+                Some("en"),
+                "zh-CN",
+                "provider-1",
+                Some("model"),
+                "你好",
+            )
+            .await
+            .expect("cache");
+        assert_eq!(
+            storage
+                .get_cached_translation("cache-key")
+                .await
+                .expect("cache get")
+                .as_deref(),
+            Some("你好")
+        );
+
+        sqlx::query("UPDATE translation_cache SET expires_at = 1 WHERE cache_key = 'cache-key'")
+            .execute(storage.pool())
+            .await
+            .expect("expire");
+        assert!(storage
+            .get_cached_translation("cache-key")
+            .await
+            .expect("cache get")
+            .is_none());
+
+        storage
+            .record_provider_usage("provider-1", 10, 1, 0)
+            .await
+            .expect("usage");
+        storage
+            .record_provider_usage("provider-1", 5, 1, 1)
+            .await
+            .expect("usage");
+        let (characters, requests, errors): (i64, i64, i64) = sqlx::query_as(
+            "SELECT characters, requests, errors FROM provider_usage WHERE provider_id = ?",
+        )
+        .bind("provider-1")
+        .fetch_one(storage.pool())
+        .await
+        .expect("usage row");
+        assert_eq!((characters, requests, errors), (15, 2, 1));
+    }
+
+    #[tokio::test]
+    async fn members_replace_and_preferences_roundtrip() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        storage
+            .save_conversation(&sample_conversation("server-1", None))
+            .await
+            .expect("conversation");
+        storage
+            .replace_members(
+                "conversation-1",
+                &[
+                    Member {
+                        nick: "alice".to_string(),
+                        nick_key: "alice".to_string(),
+                        prefix: "@".to_string(),
+                        account: Some("alice".to_string()),
+                        away: Some(false),
+                    },
+                    Member {
+                        nick: "bob".to_string(),
+                        nick_key: "bob".to_string(),
+                        prefix: String::new(),
+                        account: None,
+                        away: None,
+                    },
+                ],
+            )
+            .await
+            .expect("members");
+        let members = storage
+            .list_members("conversation-1")
+            .await
+            .expect("list members");
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0].nick, "alice");
+        assert_eq!(members[0].away, Some(false));
+
+        let mut preferences = storage.get_preferences().await.expect("preferences");
+        preferences.theme = crate::models::Theme::Dark;
+        preferences.channel_width = 333;
+        storage
+            .save_preferences(&preferences)
+            .await
+            .expect("save preferences");
+        let loaded = storage.get_preferences().await.expect("load preferences");
+        assert_eq!(loaded.theme, crate::models::Theme::Dark);
+        assert_eq!(loaded.channel_width, 333);
+    }
+}

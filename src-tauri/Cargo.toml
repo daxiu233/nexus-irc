@@ -1,0 +1,72 @@
+[package]
+name = "nexusirc"
+version = "0.1.0"
+description = "Nexus IRC — modern open-source IRC client with translation"
+authors = ["Nexus IRC contributors"]
+license = "MIT OR Apache-2.0"
+edition = "2024"
+rust-version = "1.94"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "nexusirc_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.0", features = [] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-window-state = "2.5.1"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "fs"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider", "http2", "charset", "system-proxy"] }
+irc-proto = { version = "1.1.0", default-features = false }
+
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "json"] }
+keyring = "4.2.0"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+base64 = "0.23.1"
+sha2 = "0.11.3"
+async-trait = "0.1.92"
+secrecy = "0.10.3"
+zeroize = { version = "1.9.2", features = ["derive"] }
+unicode-segmentation = "1.13.3"
+jiff = "1.1.0"
+whatlang = "0.18.0"
+regex = "1.13.2"
+rand = "0.10.4"
+url = "2.5.9"
+tokio-socks = "0.5.3"
+futures-util = { version = "0.3", features = ["sink"] }
+bytes = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio-test = "0.4"
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

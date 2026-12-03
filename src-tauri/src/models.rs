@@ -1,0 +1,456 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionState {
+    #[default]
+    Disconnected,
+    Connecting,
+    Authenticating,
+    Connected,
+    Reconnecting,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    #[default]
+    None,
+    SaslPlain,
+    SaslExternal,
+    NickServ,
+    ServerPass,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    #[default]
+    Channel,
+    Dm,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayMode {
+    Original,
+    Translated,
+    #[default]
+    Bilingual,
+    Hover,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    #[default]
+    Privmsg,
+    Notice,
+    Action,
+    Join,
+    Part,
+    Quit,
+    Nick,
+    Mode,
+    Topic,
+    Kick,
+    Server,
+    Error,
+    Ctcp,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationStatus {
+    #[default]
+    Pending,
+    Success,
+    Error,
+    Cancelled,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    #[default]
+    DeepL,
+    GoogleCloud,
+    OpenAi,
+    OpenAiCompatible,
+    Ollama,
+    LibreTranslate,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderHealthStatus {
+    #[default]
+    Unknown,
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    Compact,
+    #[default]
+    Comfortable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyConfig {
+    pub id: String,
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub has_password: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfig {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub tls_server_name: Option<String>,
+    pub nick: String,
+    pub alt_nicks: Vec<String>,
+    pub username: String,
+    pub realname: String,
+    pub auth_method: AuthMethod,
+    pub sasl_account: Option<String>,
+    pub sasl_mechanism: Option<String>,
+    pub has_nick_password: bool,
+    pub has_server_password: bool,
+    pub auto_connect: bool,
+    pub client_cert_path: Option<String>,
+    pub proxy_id: Option<String>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            host: String::new(),
+            port: 6697,
+            tls: true,
+            tls_server_name: None,
+            nick: String::new(),
+            alt_nicks: Vec::new(),
+            username: String::new(),
+            realname: String::new(),
+            auth_method: AuthMethod::None,
+            sasl_account: None,
+            sasl_mechanism: None,
+            has_nick_password: false,
+            has_server_password: false,
+            auto_connect: true,
+            client_cert_path: None,
+            proxy_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionStatus {
+    pub server_id: String,
+    pub state: ConnectionState,
+    pub message: Option<String>,
+    pub since: i64,
+}
+
+impl ConnectionStatus {
+    pub fn disconnected(server_id: impl Into<String>) -> Self {
+        Self {
+            server_id: server_id.into(),
+            state: ConnectionState::Disconnected,
+            message: None,
+            since: now_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerView {
+    pub config: ServerConfig,
+    pub status: ConnectionStatus,
+    pub unread_count: u32,
+    pub mention_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub id: String,
+    pub server_id: String,
+    pub kind: ConversationKind,
+    pub name: String,
+    pub name_key: String,
+    pub topic: Option<String>,
+    pub is_joined: bool,
+    pub is_favorite: bool,
+    pub sort_order: i64,
+    pub unread_count: u32,
+    pub mention_count: u32,
+    pub translation_enabled: bool,
+    pub target_lang: Option<String>,
+    pub display_mode: DisplayMode,
+    pub provider_id: Option<String>,
+    pub context_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    pub nick: String,
+    pub nick_key: String,
+    pub prefix: String,
+    pub account: Option<String>,
+    pub away: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationView {
+    pub status: TranslationStatus,
+    pub content: Option<String>,
+    pub provider_id: Option<String>,
+    pub provider_name: Option<String>,
+    pub source_lang: Option<String>,
+    pub target_lang: Option<String>,
+    pub error: Option<String>,
+    pub model: Option<String>,
+}
+
+impl TranslationView {
+    pub fn pending(target_lang: impl Into<String>) -> Self {
+        Self {
+            status: TranslationStatus::Pending,
+            content: None,
+            provider_id: None,
+            provider_name: None,
+            source_lang: None,
+            target_lang: Some(target_lang.into()),
+            error: None,
+            model: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub server_id: String,
+    pub conversation_id: Option<String>,
+    pub sender: Option<String>,
+    pub sender_user: Option<String>,
+    pub sender_host: Option<String>,
+    pub kind: MessageKind,
+    pub content: String,
+    pub raw_line: Option<String>,
+    pub timestamp: i64,
+    pub server_msgid: Option<String>,
+    pub is_own: bool,
+    pub is_history: bool,
+    pub translation: Option<TranslationView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePage {
+    pub messages: Vec<Message>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub message: Message,
+    pub conversation_name: String,
+    pub server_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCapabilities {
+    pub detection: bool,
+    pub glossary: bool,
+    pub context: bool,
+    pub max_chars_per_request: Option<u32>,
+    pub max_requests_per_minute: Option<u32>,
+}
+
+impl Default for ProviderCapabilities {
+    fn default() -> Self {
+        Self {
+            detection: true,
+            glossary: false,
+            context: false,
+            max_chars_per_request: None,
+            max_requests_per_minute: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfig {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub name: String,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub enabled: bool,
+    pub is_default: bool,
+    pub is_fallback: bool,
+    pub has_secret: bool,
+    pub config: Value,
+    pub capabilities: ProviderCapabilities,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHealth {
+    pub provider_id: String,
+    pub status: ProviderHealthStatus,
+    pub message: Option<String>,
+    pub latency_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    pub theme: Theme,
+    pub density: Density,
+    pub ui_language: String,
+    pub member_panel_visible: bool,
+    pub show_system_messages: bool,
+    pub send_on_enter: bool,
+    pub default_display_mode: DisplayMode,
+    pub onboarding_completed: bool,
+    pub last_server_id: Option<String>,
+    pub last_conversation_id: Option<String>,
+    pub channel_width: u32,
+    pub member_width: u32,
+    pub notifications_enabled: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            density: Density::Comfortable,
+            ui_language: "zh-CN".to_string(),
+            member_panel_visible: true,
+            show_system_messages: true,
+            send_on_enter: true,
+            default_display_mode: DisplayMode::Bilingual,
+            onboarding_completed: false,
+            last_server_id: None,
+            last_conversation_id: None,
+            channel_width: 240,
+            member_width: 220,
+            notifications_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    pub servers: Vec<ServerView>,
+    pub conversations: Vec<Conversation>,
+    pub providers: Vec<ProviderConfig>,
+    pub preferences: Preferences,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftTranslationRequest {
+    pub text: String,
+    pub source_lang: Option<String>,
+    pub target_lang: String,
+    pub provider_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslateMessageRequest {
+    pub message_id: String,
+    pub provider_id: Option<String>,
+    pub target_lang: Option<String>,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessageRequest {
+    pub server_id: String,
+    pub target: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinPartRequest {
+    pub server_id: String,
+    pub channel: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInput {
+    pub id: Option<String>,
+    pub kind: ProviderKind,
+    pub name: String,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub enabled: bool,
+    pub is_default: bool,
+    pub is_fallback: bool,
+    pub config: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSecretInput {
+    pub provider_id: String,
+    pub secret: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationResult {
+    pub text: String,
+    pub detected_source_lang: Option<String>,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub model: Option<String>,
+    pub latency_ms: u64,
+}
+
+pub fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}

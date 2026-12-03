@@ -1,0 +1,286 @@
+import { create } from "zustand";
+import { setPreference } from "@/services/api";
+import type { Density, Preferences, Theme } from "@/types/ipc";
+
+export type SettingsSection =
+  | "general"
+  | "appearance"
+  | "networks"
+  | "translation"
+  | "providers"
+  | "notifications"
+  | "privacy"
+  | "data"
+  | "shortcuts"
+  | "about";
+
+export interface Toast {
+  id: number;
+  message: string;
+  tone: "default" | "error" | "success";
+}
+
+interface PersistedLayout {
+  channelWidth: number;
+  memberWidth: number;
+  memberPanelVisible: boolean;
+  channelSidebarVisible: boolean;
+  showSystemMessages: boolean;
+  sendOnEnter: boolean;
+  notificationsEnabled: boolean;
+  onboardingCompleted: boolean;
+}
+
+interface AppState {
+  theme: Theme;
+  density: Density;
+  channelWidth: number;
+  memberWidth: number;
+  memberPanelVisible: boolean;
+  channelSidebarVisible: boolean;
+  settingsOpen: boolean;
+  settingsSection: SettingsSection;
+  commandPaletteOpen: boolean;
+  onboardingOpen: boolean;
+  onboardingStep: number;
+  joinDialogOpen: boolean;
+  toasts: Toast[];
+  composerInsertion: { id: number; text: string } | null;
+  conversationSearchRequest: { id: number; conversationId: string; query: string } | null;
+  setTheme: (theme: Theme) => void;
+  toggleTheme: () => void;
+  setDensity: (density: Density) => void;
+  setChannelWidth: (width: number) => void;
+  setMemberWidth: (width: number) => void;
+  setMemberPanelVisible: (visible: boolean) => void;
+  setChannelSidebarVisible: (visible: boolean) => void;
+  setShowSystemMessages: (visible: boolean) => void;
+  setSendOnEnter: (enabled: boolean) => void;
+  setNotificationsEnabled: (enabled: boolean) => void;
+  applyPreferences: (preferences: Preferences) => void;
+  openSettings: (section?: SettingsSection) => void;
+  closeSettings: () => void;
+  setSettingsSection: (section: SettingsSection) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  openOnboarding: (step?: number) => void;
+  closeOnboarding: () => void;
+  setOnboardingStep: (step: number) => void;
+  completeOnboarding: () => void;
+  setJoinDialogOpen: (open: boolean) => void;
+  pushToast: (message: string, tone?: Toast["tone"]) => void;
+  dismissToast: (id: number) => void;
+  insertIntoComposer: (text: string) => void;
+  requestConversationSearch: (conversationId: string, query: string) => void;
+}
+
+const THEME_KEY = "nexus.theme";
+const LAYOUT_KEY = ["nexus", "layout", "v1"].join(".");
+
+function readTheme(): Theme {
+  try {
+    const value = window.localStorage.getItem(THEME_KEY);
+    return value === "light" || value === "dark" || value === "system" ? value : "system";
+  } catch {
+    return "system";
+  }
+}
+
+function readLayout(): Partial<PersistedLayout> {
+  try {
+    const value = window.localStorage.getItem(LAYOUT_KEY);
+    if (!value) return {};
+    return JSON.parse(value) as Partial<PersistedLayout>;
+  } catch {
+    return {};
+  }
+}
+
+function persistLayout(layout: PersistedLayout): void {
+  try {
+    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    // Layout persistence is a convenience, not a core requirement.
+  }
+}
+
+function syncPreference(key: string, value: unknown): void {
+  void setPreference(key as never, value).catch((error: unknown) => {
+    console.warn(`Could not sync preference "${key}"`, error);
+  });
+}
+
+let nextToastId = 1;
+
+const storedLayout = readLayout();
+
+export const useAppStore = create<AppState>()((set, get) => ({
+  theme: readTheme(),
+  density: "comfortable",
+  channelWidth: storedLayout.channelWidth ?? 252,
+  memberWidth: storedLayout.memberWidth ?? 220,
+  memberPanelVisible: storedLayout.memberPanelVisible ?? true,
+  channelSidebarVisible: storedLayout.channelSidebarVisible ?? true,
+  showSystemMessages: true,
+  sendOnEnter: true,
+  notificationsEnabled: true,
+  onboardingCompleted: true,
+  settingsOpen: false,
+  settingsSection: "general",
+  commandPaletteOpen: false,
+  onboardingOpen: false,
+  onboardingStep: 0,
+  joinDialogOpen: false,
+  toasts: [],
+  composerInsertion: null,
+  conversationSearchRequest: null,
+
+  setTheme: (theme) => {
+    set({ theme });
+    try {
+      window.localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // Ignore private-mode failures.
+    }
+    syncPreference("theme", theme);
+  },
+
+  toggleTheme: () => {
+    const current = get().theme;
+    get().setTheme(current === "dark" ? "light" : "dark");
+  },
+
+  setDensity: (density) => {
+    set({ density });
+    syncPreference("density", density);
+  },
+
+  setChannelWidth: (channelWidth) => {
+    const width = Math.round(channelWidth);
+    set({ channelWidth: width });
+    persistLayout({
+      channelWidth: width,
+      memberWidth: get().memberWidth,
+      memberPanelVisible: get().memberPanelVisible,
+      channelSidebarVisible: get().channelSidebarVisible,
+    });
+  },
+
+  setMemberWidth: (memberWidth) => {
+    const width = Math.round(memberWidth);
+    set({ memberWidth: width });
+    persistLayout({
+      channelWidth: get().channelWidth,
+      memberWidth: width,
+      memberPanelVisible: get().memberPanelVisible,
+      channelSidebarVisible: get().channelSidebarVisible,
+    });
+  },
+
+  setMemberPanelVisible: (memberPanelVisible) => {
+    set({ memberPanelVisible });
+    persistLayout({
+      channelWidth: get().channelWidth,
+      memberWidth: get().memberWidth,
+      memberPanelVisible,
+      channelSidebarVisible: get().channelSidebarVisible,
+    });
+    syncPreference("memberPanelVisible", memberPanelVisible);
+  },
+
+  setChannelSidebarVisible: (channelSidebarVisible) => {
+    set({ channelSidebarVisible });
+    persistLayout({
+      channelWidth: get().channelWidth,
+      memberWidth: get().memberWidth,
+      memberPanelVisible: get().memberPanelVisible,
+      channelSidebarVisible,
+    });
+  },
+
+  setShowSystemMessages: (showSystemMessages) => {
+    set({ showSystemMessages });
+    syncPreference("showSystemMessages", showSystemMessages);
+  },
+
+  setSendOnEnter: (sendOnEnter) => {
+    set({ sendOnEnter });
+    syncPreference("sendOnEnter", sendOnEnter);
+  },
+
+  setNotificationsEnabled: (notificationsEnabled) => {
+    set({ notificationsEnabled });
+    syncPreference("notificationsEnabled", notificationsEnabled);
+  },
+
+  applyPreferences: (preferences) => {
+    set({
+      theme: preferences.theme,
+      density: preferences.density,
+      channelWidth: Math.max(208, Math.min(360, preferences.channelWidth)),
+      memberWidth: Math.max(188, Math.min(300, preferences.memberWidth)),
+      memberPanelVisible: preferences.memberPanelVisible,
+      showSystemMessages: preferences.showSystemMessages,
+      sendOnEnter: preferences.sendOnEnter,
+      notificationsEnabled: preferences.notificationsEnabled,
+      onboardingCompleted: preferences.onboardingCompleted,
+      onboardingOpen: preferences.onboardingCompleted ? false : true,
+      onboardingStep: 0,
+    });
+  },
+
+  openSettings: (section) =>
+    set((state) => ({
+      settingsOpen: true,
+      settingsSection: section ?? state.settingsSection,
+      commandPaletteOpen: false,
+      onboardingOpen: false,
+    })),
+
+  closeSettings: () => set({ settingsOpen: false }),
+
+  setSettingsSection: (settingsSection) => set({ settingsSection }),
+
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+
+  openOnboarding: (onboardingStep = 0) =>
+    set({
+      onboardingOpen: true,
+      onboardingStep,
+      settingsOpen: false,
+      commandPaletteOpen: false,
+    }),
+
+  closeOnboarding: () => set({ onboardingOpen: false }),
+
+  setOnboardingStep: (onboardingStep) => set({ onboardingStep }),
+
+  completeOnboarding: () => {
+    set({ onboardingOpen: false, onboardingCompleted: true });
+    syncPreference("onboardingCompleted", true);
+  },
+
+  setJoinDialogOpen: (joinDialogOpen) => set({ joinDialogOpen }),
+
+  pushToast: (message, tone = "default") => {
+    const toast: Toast = { id: nextToastId++, message, tone };
+    set((state) => ({ toasts: [...state.toasts.slice(-2), toast] }));
+  },
+
+  dismissToast: (id) => {
+    set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
+  },
+
+  insertIntoComposer: (text) => {
+    set({ composerInsertion: { id: Date.now() + Math.random(), text } });
+  },
+
+  requestConversationSearch: (conversationId, query) => {
+    set({
+      conversationSearchRequest: {
+        id: Date.now() + Math.random(),
+        conversationId,
+        query,
+      },
+    });
+  },
+}));

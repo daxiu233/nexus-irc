@@ -1,0 +1,722 @@
+import { create } from "zustand";
+import * as api from "@/services/api";
+import { useAppStore } from "@/stores/app-store";
+import type {
+  Conversation,
+  ConnectionStatus,
+  Member,
+  Message,
+  MessagePage,
+  ProviderConfig,
+  ProviderHealth,
+  ServerView,
+  TranslationView,
+} from "@/types/ipc";
+
+interface ChatState {
+  servers: ServerView[];
+  conversations: Conversation[];
+  providers: ProviderConfig[];
+  providerHealth: Record<string, ProviderHealth>;
+  messagesByConversation: Record<string, Message[]>;
+  membersByConversation: Record<string, Member[]>;
+  activeServerId: string | null;
+  activeConversationId: string | null;
+  lastConversationByServer: Record<string, string>;
+  loading: boolean;
+  initializing: boolean;
+  initialized: boolean;
+  messagesLoading: boolean;
+  error: string | null;
+  initialize: () => Promise<void>;
+  selectConversation: (conversationId: string) => Promise<void>;
+  selectServer: (serverId: string) => Promise<void>;
+  openDirectMessage: (nick: string) => Promise<void>;
+  ensureMessages: (conversationId: string) => Promise<void>;
+  sendMessage: (text: string, kindOverride?: Message["kind"]) => Promise<boolean>;
+  joinChannel: (serverId: string, channel: string) => Promise<boolean>;
+  connectServer: (serverId: string) => Promise<void>;
+  disconnectServer: (serverId: string) => Promise<void>;
+  retranslateMessage: (messageId: string) => Promise<void>;
+  setDisplayMode: (conversationId: string, mode: Conversation["displayMode"]) => void;
+  toggleFavorite: (conversationId: string) => void;
+  toggleTranslation: (conversationId: string) => void;
+  updateConnection: (status: ConnectionStatus) => void;
+  appendMessage: (message: Message) => void;
+  updateTranslation: (messageId: string, translation: TranslationView) => void;
+  upsertConversation: (conversation: Conversation) => void;
+  updateMembers: (conversationId: string, members: Member[]) => void;
+  updateProviderHealth: (health: ProviderHealth) => void;
+  addProvider: (provider: ProviderConfig) => void;
+  markServerRead: (serverId: string) => void;
+}
+
+function errorMessage(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object" && "message" in error) {
+    return String(error.message);
+  }
+  return "发生了未知错误";
+}
+
+function unique<T>(items: T[]): T[] {
+  return [...new Set(items)];
+}
+
+function makeConversation(serverId: string, name: string): Conversation {
+  return {
+    id: `${serverId}-${name.replace(/^#/, "").replace(/[^\w-]/g, "-")}-${Date.now()}`,
+    serverId,
+    kind: "channel",
+    name,
+    nameKey: name.toLocaleLowerCase(),
+    topic: "新加入的频道",
+    isJoined: true,
+    isFavorite: false,
+    sortOrder: 99,
+    unreadCount: 0,
+    mentionCount: 0,
+    translationEnabled: true,
+    targetLang: "zh-CN",
+    displayMode: "bilingual",
+    providerId: "provider-deepl",
+    contextEnabled: true,
+  };
+}
+
+const retranslationSamples: Record<string, string> = {
+  "rust-05": "夜间版编译器在 macOS 上仍然拒绝第四个示例。",
+  "rust-14": "队列背压问题修好了吗？我们的 Provider 适配器仍偶尔收到 429。",
+  "rust-20": "我回来了。超时是我这边的问题——酒店 Wi-Fi。我错过了什么？",
+  "rust-21": "主要是在讨论队列语义，以及一段关于颜色格式的冗长讨论。总结在 #nexus-dev。",
+};
+
+function successfulTranslation(message: Message): TranslationView {
+  return {
+    status: "success",
+    content:
+      retranslationSamples[message.id] ??
+      (message.translation?.content
+        ? `${message.translation.content}（已更新）`
+        : `已重新生成译文：${message.content}`),
+    providerId: "provider-deepl",
+    providerName: "DeepL",
+    sourceLang: /[\u3400-\u9fff]/.test(message.content) ? "ZH" : "EN",
+    targetLang: message.translation?.targetLang ?? "zh-CN",
+    error: null,
+    model: "deepl-v3",
+  };
+}
+
+export const useChatStore = create<ChatState>()((set, get) => ({
+  servers: [],
+  conversations: [],
+  providers: [],
+  providerHealth: {},
+  messagesByConversation: {},
+  membersByConversation: {},
+  activeServerId: null,
+  activeConversationId: null,
+  lastConversationByServer: {},
+  loading: true,
+  initializing: false,
+  initialized: false,
+  messagesLoading: false,
+  error: null,
+
+  initialize: async () => {
+    if (get().initialized || get().initializing) return;
+    set({ initializing: true, loading: true, error: null });
+
+    try {
+      const bootstrap = await api.getBootstrap();
+      const lastConversation = bootstrap.conversations.find(
+        (conversation) => conversation.id === bootstrap.preferences.lastConversationId,
+      );
+      const firstConversation = lastConversation ?? bootstrap.conversations[0] ?? null;
+      const activeServerId =
+        firstConversation?.serverId ??
+        bootstrap.servers[0]?.config.id ??
+        null;
+      const lastByServer = Object.fromEntries(
+        bootstrap.servers.map((server) => {
+          const first = bootstrap.conversations.find(
+            (conversation) => conversation.serverId === server.config.id,
+          );
+          return [server.config.id, first?.id ?? ""];
+        }),
+      );
+
+      set({
+        servers: bootstrap.servers,
+        conversations: bootstrap.conversations,
+        providers: bootstrap.providers,
+        activeServerId,
+        activeConversationId: firstConversation?.id ?? null,
+        lastConversationByServer: lastByServer,
+        loading: false,
+        initialized: true,
+        initializing: false,
+      });
+      useAppStore.getState().applyPreferences({
+        ...bootstrap.preferences,
+        theme: api.isDemoMode()
+          ? useAppStore.getState().theme
+          : bootstrap.preferences.theme,
+      });
+
+      if (firstConversation) {
+        await get().ensureMessages(firstConversation.id);
+      }
+
+      void api
+        .getProviderHealth()
+        .then((health) => {
+          set({
+            providerHealth: Object.fromEntries(
+              health.map((entry) => [entry.providerId, entry]),
+            ),
+          });
+        })
+        .catch(() => {
+          // Health checks are non-blocking and may not exist in early backend builds.
+        });
+    } catch (error) {
+      set({
+        loading: false,
+        initializing: false,
+        initialized: false,
+        error: errorMessage(error),
+      });
+    }
+  },
+
+  selectConversation: async (conversationId) => {
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+
+    set((state) => ({
+      activeConversationId: conversationId,
+      activeServerId: conversation.serverId,
+      lastConversationByServer: {
+        ...state.lastConversationByServer,
+        [conversation.serverId]: conversationId,
+      },
+      conversations: state.conversations.map((entry) =>
+        entry.id === conversationId
+          ? { ...entry, unreadCount: 0, mentionCount: 0 }
+          : entry,
+      ),
+    }));
+
+    get().markServerRead(conversation.serverId);
+    await get().ensureMessages(conversationId);
+  },
+
+  selectServer: async (serverId) => {
+    const state = get();
+    const remembered = state.lastConversationByServer[serverId];
+    const conversation =
+      state.conversations.find((entry) => entry.id === remembered) ??
+      state.conversations.find((entry) => entry.serverId === serverId);
+
+    if (conversation) {
+      await state.selectConversation(conversation.id);
+      return;
+    }
+
+    set({ activeServerId: serverId });
+  },
+
+  openDirectMessage: async (nick) => {
+    const state = get();
+    const existing = state.conversations.find(
+      (conversation) =>
+        conversation.kind === "dm" &&
+        conversation.nameKey === nick.toLocaleLowerCase(),
+    );
+    if (existing) {
+      await state.selectConversation(existing.id);
+      return;
+    }
+
+    if (!api.isDemoMode()) {
+      useAppStore
+        .getState()
+        .pushToast("收到该用户的消息后，私信会话会自动出现在这里");
+      return;
+    }
+
+    const serverId = state.activeServerId ?? state.servers[0]?.config.id;
+    if (!serverId) return;
+    const dm: Conversation = {
+      id: `${serverId}-dm-${nick.toLocaleLowerCase()}-${Date.now()}`,
+      serverId,
+      kind: "dm",
+      name: nick,
+      nameKey: nick.toLocaleLowerCase(),
+      topic: null,
+      isJoined: true,
+      isFavorite: false,
+      sortOrder: 100,
+      unreadCount: 0,
+      mentionCount: 0,
+      translationEnabled: false,
+      targetLang: "zh-CN",
+      displayMode: "bilingual",
+      providerId: null,
+      contextEnabled: false,
+    };
+    set((current) => ({
+      conversations: [...current.conversations, dm],
+      messagesByConversation: { ...current.messagesByConversation, [dm.id]: [] },
+      membersByConversation: { ...current.membersByConversation, [dm.id]: [] },
+    }));
+    await get().selectConversation(dm.id);
+  },
+
+  ensureMessages: async (conversationId) => {
+    if (get().messagesByConversation[conversationId]) return;
+    set({ messagesLoading: true });
+
+    try {
+      const page: MessagePage = await api.listMessages(conversationId);
+      const members = await api.listMembers(conversationId);
+      set((state) => ({
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationId]: page.messages,
+        },
+        membersByConversation: {
+          ...state.membersByConversation,
+          [conversationId]: members,
+        },
+        messagesLoading: false,
+      }));
+    } catch (error) {
+      set({ messagesLoading: false, error: errorMessage(error) });
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    }
+  },
+
+  sendMessage: async (text, kindOverride) => {
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+
+    const conversation = get().conversations.find(
+      (entry) => entry.id === get().activeConversationId,
+    );
+    if (!conversation) return false;
+
+    if (trimmed.startsWith("/") && !kindOverride) {
+      const [command, ...rest] = trimmed.slice(1).split(/\s+/);
+      const argument = rest.join(" ");
+
+      if (command.toLocaleLowerCase() === "join") {
+        return get().joinChannel(conversation.serverId, argument);
+      }
+
+      if (command.toLocaleLowerCase() === "me") {
+        if (!argument) return false;
+        if (api.isDemoMode()) {
+          return get().sendMessage(argument, "action");
+        }
+        try {
+          await api.sendRaw(
+            conversation.serverId,
+            `PRIVMSG ${conversation.name} :\u0001ACTION ${argument}\u0001`,
+          );
+          return true;
+        } catch (error) {
+          useAppStore.getState().pushToast(errorMessage(error), "error");
+          return false;
+        }
+      }
+
+      if (api.isDemoMode()) {
+        useAppStore.getState().pushToast(`演示模式：已识别 /${command}，未发送到网络`);
+        return true;
+      }
+
+      try {
+        await api.sendRaw(conversation.serverId, trimmed.slice(1));
+        return true;
+      } catch (error) {
+        useAppStore.getState().pushToast(errorMessage(error), "error");
+        return false;
+      }
+    }
+
+    if (api.isDemoMode()) {
+      const outgoing: Message = {
+        id: `local-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        serverId: conversation.serverId,
+        conversationId: conversation.id,
+        sender: "shimeng",
+        senderUser: "~shimeng",
+        senderHost: "staff/nexus",
+        kind: kindOverride ?? "privmsg",
+        content: trimmed,
+        rawLine: null,
+        timestamp: Date.now(),
+        serverMsgid: null,
+        isOwn: true,
+        isHistory: false,
+        translation: null,
+      };
+      set((state) => ({
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversation.id]: [...(state.messagesByConversation[conversation.id] ?? []), outgoing],
+        },
+      }));
+      return true;
+    }
+
+    try {
+      await api.sendMessage({
+        serverId: conversation.serverId,
+        target: conversation.name,
+        text: kindOverride === "action" ? `\u0001ACTION ${trimmed}\u0001` : trimmed,
+      });
+      return true;
+    } catch (error) {
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+      return false;
+    }
+  },
+
+  joinChannel: async (serverId, channel) => {
+    const normalized = channel.trim().startsWith("#")
+      ? channel.trim()
+      : `#${channel.trim().replace(/^#+/, "")}`;
+    if (!/^#[\w[\]\\`^{}|.-]+$/.test(normalized)) {
+      useAppStore.getState().pushToast("频道名必须以 # 开头，且不能包含空格", "error");
+      return false;
+    }
+
+    const existing = get().conversations.find(
+      (conversation) =>
+        conversation.serverId === serverId &&
+        conversation.nameKey === normalized.toLocaleLowerCase(),
+    );
+
+    if (existing) {
+      await get().selectConversation(existing.id);
+      return true;
+    }
+
+    if (api.isDemoMode()) {
+      const newConversation = makeConversation(serverId, normalized);
+      set((state) => ({
+        conversations: [...state.conversations, newConversation],
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [newConversation.id]: [],
+        },
+        membersByConversation: {
+          ...state.membersByConversation,
+          [newConversation.id]: [],
+        },
+      }));
+      await get().selectConversation(newConversation.id);
+      useAppStore.getState().pushToast(`演示模式：已加入 ${normalized}`, "success");
+      return true;
+    }
+
+    try {
+      await api.joinChannel({ serverId, channel: normalized });
+      return true;
+    } catch (error) {
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+      return false;
+    }
+  },
+
+  connectServer: async (serverId) => {
+    const server = get().servers.find((entry) => entry.config.id === serverId);
+    if (!server) return;
+
+    set((state) => ({
+      servers: state.servers.map((entry) =>
+        entry.config.id === serverId
+          ? {
+              ...entry,
+              status: {
+                ...entry.status,
+                state: "connecting",
+                message: null,
+                since: Date.now(),
+              },
+            }
+          : entry,
+      ),
+    }));
+
+    if (api.isDemoMode()) {
+      window.setTimeout(() => {
+        get().updateConnection({
+          serverId,
+          state: "connected",
+          message: null,
+          since: Date.now(),
+        });
+        useAppStore.getState().pushToast(`${server.config.name} 已连接（演示）`, "success");
+      }, 800);
+      return;
+    }
+
+    try {
+      await api.connectServer(serverId);
+    } catch (error) {
+      get().updateConnection({
+        serverId,
+        state: "error",
+        message: errorMessage(error),
+        since: Date.now(),
+      });
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    }
+  },
+
+  disconnectServer: async (serverId) => {
+    try {
+      await api.disconnectServer(serverId);
+      get().updateConnection({
+        serverId,
+        state: "disconnected",
+        message: null,
+        since: Date.now(),
+      });
+    } catch (error) {
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    }
+  },
+
+  retranslateMessage: async (messageId) => {
+    const state = get();
+    let found: Message | undefined;
+    let conversationId: string | undefined;
+
+    for (const [id, messages] of Object.entries(state.messagesByConversation)) {
+      found = messages.find((message) => message.id === messageId);
+      if (found) {
+        conversationId = id;
+        break;
+      }
+    }
+    if (!found || !conversationId) return;
+
+    const pending: TranslationView = {
+      status: "pending",
+      content: null,
+      providerId: found.translation?.providerId ?? "provider-deepl",
+      providerName: found.translation?.providerName ?? "DeepL",
+      sourceLang: found.translation?.sourceLang ?? null,
+      targetLang: found.translation?.targetLang ?? "zh-CN",
+      error: null,
+      model: found.translation?.model ?? "deepl-v3",
+    };
+    get().updateTranslation(messageId, pending);
+
+    if (api.isDemoMode()) {
+      window.setTimeout(() => {
+        const current = get().messagesByConversation[conversationId]?.find(
+          (message) => message.id === messageId,
+        );
+        if (current) get().updateTranslation(messageId, successfulTranslation(current));
+      }, 900);
+      return;
+    }
+
+    try {
+      const translated = await api.translateMessage({
+        messageId,
+        providerId: pending.providerId,
+        targetLang: pending.targetLang,
+        force: true,
+      });
+      if (translated) get().updateTranslation(messageId, translated);
+    } catch (error) {
+      get().updateTranslation(messageId, {
+        ...pending,
+        status: "error",
+        error: errorMessage(error),
+      });
+      useAppStore.getState().pushToast("重新翻译失败", "error");
+    }
+  },
+
+  setDisplayMode: (conversationId, mode) => {
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    set((state) => ({
+      conversations: state.conversations.map((conversation) =>
+        conversation.id === conversationId
+          ? { ...conversation, displayMode: mode }
+          : conversation,
+      ),
+    }));
+    void api
+      .setConversationTranslation({
+        conversationId,
+        enabled: conversation.translationEnabled,
+        targetLang: conversation.targetLang,
+        displayMode: mode,
+        providerId: conversation.providerId,
+        contextEnabled: conversation.contextEnabled,
+      })
+      .catch((error: unknown) => {
+        useAppStore.getState().pushToast(errorMessage(error), "error");
+      });
+  },
+
+  toggleFavorite: (conversationId) => {
+    set((state) => ({
+      conversations: state.conversations.map((conversation) =>
+        conversation.id === conversationId
+          ? { ...conversation, isFavorite: !conversation.isFavorite }
+          : conversation,
+      ),
+    }));
+  },
+
+  toggleTranslation: (conversationId) => {
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    const enabled = !conversation.translationEnabled;
+    set((state) => ({
+      conversations: state.conversations.map((conversation) =>
+        conversation.id === conversationId
+          ? { ...conversation, translationEnabled: enabled }
+          : conversation,
+      ),
+    }));
+    void api
+      .setConversationTranslation({
+        conversationId,
+        enabled,
+        targetLang: conversation.targetLang,
+        displayMode: conversation.displayMode,
+        providerId: conversation.providerId,
+        contextEnabled: conversation.contextEnabled,
+      })
+      .catch((error: unknown) => {
+        useAppStore.getState().pushToast(errorMessage(error), "error");
+      });
+  },
+
+  updateConnection: (status) => {
+    set((state) => ({
+      servers: state.servers.map((server) =>
+        server.config.id === status.serverId
+          ? { ...server, status }
+          : server,
+      ),
+    }));
+  },
+
+  appendMessage: (message) => {
+    if (!message.conversationId) return;
+    set((state) => {
+      const existing = state.messagesByConversation[message.conversationId!] ?? [];
+      if (existing.some((entry) => entry.id === message.id)) return state;
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [message.conversationId!]: [...existing, message],
+        },
+      };
+    });
+  },
+
+  updateTranslation: (messageId, translation) => {
+    set((state) => ({
+      messagesByConversation: Object.fromEntries(
+        Object.entries(state.messagesByConversation).map(([conversationId, messages]) => [
+          conversationId,
+          messages.map((message) =>
+            message.id === messageId ? { ...message, translation } : message,
+          ),
+        ]),
+      ),
+    }));
+  },
+
+  upsertConversation: (conversation) => {
+    set((state) => {
+      const exists = state.conversations.some((entry) => entry.id === conversation.id);
+      return {
+        conversations: exists
+          ? state.conversations.map((entry) =>
+              entry.id === conversation.id ? conversation : entry,
+            )
+          : [...state.conversations, conversation],
+      };
+    });
+  },
+
+  updateMembers: (conversationId, members) => {
+    set((state) => ({
+      membersByConversation: {
+        ...state.membersByConversation,
+        [conversationId]: members,
+      },
+    }));
+  },
+
+  updateProviderHealth: (health) => {
+    set((state) => ({
+      providerHealth: { ...state.providerHealth, [health.providerId]: health },
+    }));
+  },
+
+  addProvider: (provider) => {
+    set((state) => ({
+      providers: [
+        ...state.providers.map((entry) => ({
+          ...entry,
+          isDefault: provider.isDefault ? false : entry.isDefault,
+          isFallback: provider.isFallback ? false : entry.isFallback,
+        })),
+        provider,
+      ],
+    }));
+  },
+
+  markServerRead: (serverId) => {
+    const state = get();
+    const conversations = state.conversations.filter(
+      (conversation) => conversation.serverId === serverId,
+    );
+    const unread = conversations.reduce((sum, entry) => sum + entry.unreadCount, 0);
+    const mentions = conversations.reduce((sum, entry) => sum + entry.mentionCount, 0);
+    set({
+      servers: state.servers.map((server) =>
+        server.config.id === serverId
+          ? {
+              ...server,
+              unreadCount: Math.max(0, server.unreadCount - unread),
+              mentionCount: Math.max(0, server.mentionCount - mentions),
+            }
+          : server,
+      ),
+    });
+  },
+}));
+
+export function conversationsForServer(
+  conversations: Conversation[],
+  serverId: string | null,
+): Conversation[] {
+  if (!serverId) return [];
+  return conversations
+    .filter((conversation) => conversation.serverId === serverId)
+    .sort((first, second) => first.sortOrder - second.sortOrder);
+}
+
+export function serverInitials(name: string): string {
+  const parts = name.split(/[.\s-]+/).filter(Boolean);
+  if (parts.length > 1) return unique(parts.map((part) => part[0])).join("").slice(0, 2);
+  return name.slice(0, 2);
+}

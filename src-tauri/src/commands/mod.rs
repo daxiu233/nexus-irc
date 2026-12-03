@@ -1,0 +1,418 @@
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    Bootstrap, ConnectionStatus, Conversation, DraftTranslationRequest, JoinPartRequest, Member,
+    MessagePage, Preferences, ProviderConfig, ProviderHealth, ProviderHealthStatus, ProviderInput,
+    ProviderSecretInput, SearchHit, SendMessageRequest, ServerConfig, ServerView,
+    TranslateMessageRequest, TranslationResult, TranslationView,
+};
+use crate::state::AppState;
+use std::collections::HashMap;
+use tauri::State;
+use uuid::Uuid;
+
+#[tauri::command]
+pub async fn bootstrap(state: State<'_, AppState>) -> AppResult<Bootstrap> {
+    let servers = state.storage.list_servers().await?;
+    let conversations = state.storage.list_conversations().await?;
+    let providers = state.storage.list_providers().await?;
+    let preferences = state.storage.get_preferences().await?;
+    let statuses: HashMap<String, ConnectionStatus> = state
+        .irc
+        .statuses()
+        .into_iter()
+        .map(|status| (status.server_id.clone(), status))
+        .collect();
+
+    let views = servers
+        .into_iter()
+        .map(|config| {
+            let server_id = config.id.clone();
+            let unread_count = conversations
+                .iter()
+                .filter(|conversation| conversation.server_id == server_id)
+                .map(|conversation| conversation.unread_count)
+                .sum();
+            let mention_count = conversations
+                .iter()
+                .filter(|conversation| conversation.server_id == server_id)
+                .map(|conversation| conversation.mention_count)
+                .sum();
+            ServerView {
+                status: statuses
+                    .get(&server_id)
+                    .cloned()
+                    .unwrap_or_else(|| ConnectionStatus::disconnected(server_id)),
+                config,
+                unread_count,
+                mention_count,
+            }
+        })
+        .collect();
+
+    Ok(Bootstrap {
+        servers: views,
+        conversations,
+        providers,
+        preferences,
+    })
+}
+
+#[tauri::command]
+pub async fn list_servers(state: State<'_, AppState>) -> AppResult<Vec<ServerView>> {
+    Ok(bootstrap(state).await?.servers)
+}
+
+#[tauri::command]
+pub async fn create_server(
+    state: State<'_, AppState>,
+    mut server: ServerConfig,
+) -> AppResult<ServerConfig> {
+    if server.id.trim().is_empty() {
+        server.id = Uuid::now_v7().to_string();
+    }
+    if server.nick.trim().is_empty() {
+        return Err(AppError::invalid("nickname is required"));
+    }
+    if server.host.trim().is_empty() {
+        return Err(AppError::invalid("host is required"));
+    }
+    let saved = state.storage.save_server(&server).await?;
+    if saved.auto_connect {
+        let irc = state.irc.clone();
+        let connect_server = saved.clone();
+        let server_id = saved.id.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = irc.connect(connect_server).await {
+                tracing::warn!(%error, server_id = %server_id, "auto-connect failed");
+            }
+        });
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn update_server(
+    state: State<'_, AppState>,
+    server: ServerConfig,
+) -> AppResult<ServerConfig> {
+    if server.id.trim().is_empty() {
+        return Err(AppError::invalid("server id is required"));
+    }
+    state.storage.save_server(&server).await
+}
+
+#[tauri::command]
+pub async fn delete_server(state: State<'_, AppState>, server_id: String) -> AppResult<()> {
+    let _ = state.irc.disconnect(&server_id).await;
+    for kind in ["server_password", "nick_password", "sasl_password"] {
+        let _ = state
+            .credentials
+            .delete(&format!("server/{server_id}/{kind}"))
+            .await;
+    }
+    state.storage.delete_server(&server_id).await
+}
+
+#[tauri::command]
+pub async fn connect_server(state: State<'_, AppState>, server_id: String) -> AppResult<()> {
+    let server = state
+        .storage
+        .get_server(&server_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("server not found"))?;
+    state.irc.connect(server).await
+}
+
+#[tauri::command]
+pub async fn disconnect_server(state: State<'_, AppState>, server_id: String) -> AppResult<()> {
+    state.irc.disconnect(&server_id).await
+}
+
+#[tauri::command]
+pub async fn get_statuses(state: State<'_, AppState>) -> AppResult<Vec<ConnectionStatus>> {
+    Ok(state.irc.statuses())
+}
+
+#[tauri::command]
+pub async fn join_channel(state: State<'_, AppState>, request: JoinPartRequest) -> AppResult<()> {
+    state.irc.join(&request.server_id, &request.channel).await
+}
+
+#[tauri::command]
+pub async fn part_channel(state: State<'_, AppState>, request: JoinPartRequest) -> AppResult<()> {
+    state.irc.part(&request.server_id, &request.channel).await
+}
+
+#[tauri::command]
+pub async fn send_message(
+    state: State<'_, AppState>,
+    request: SendMessageRequest,
+) -> AppResult<()> {
+    state
+        .irc
+        .send_message(&request.server_id, &request.target, &request.text)
+        .await
+}
+
+#[tauri::command]
+pub async fn send_raw(
+    state: State<'_, AppState>,
+    server_id: String,
+    line: String,
+) -> AppResult<()> {
+    state.irc.send_raw(&server_id, &line).await
+}
+
+#[tauri::command]
+pub async fn list_messages(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    limit: Option<u32>,
+    before: Option<i64>,
+) -> AppResult<MessagePage> {
+    state
+        .storage
+        .list_messages(&conversation_id, limit.unwrap_or(100), before)
+        .await
+}
+
+#[tauri::command]
+pub async fn search_messages(
+    state: State<'_, AppState>,
+    query: String,
+    conversation_id: Option<String>,
+    limit: Option<u32>,
+) -> AppResult<Vec<SearchHit>> {
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let hits = state
+        .storage
+        .search_messages(query.trim(), limit.unwrap_or(50))
+        .await?;
+    Ok(match conversation_id {
+        Some(conversation_id) => hits
+            .into_iter()
+            .filter(|hit| hit.message.conversation_id.as_deref() == Some(conversation_id.as_str()))
+            .collect(),
+        None => hits,
+    })
+}
+
+#[tauri::command]
+pub async fn list_members(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> AppResult<Vec<Member>> {
+    state.storage.list_members(&conversation_id).await
+}
+
+#[tauri::command]
+pub async fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<ProviderConfig>> {
+    state.storage.list_providers().await
+}
+
+#[tauri::command]
+pub async fn list_provider_health(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<ProviderHealth>> {
+    Ok(state
+        .storage
+        .list_providers()
+        .await?
+        .into_iter()
+        .map(|provider| ProviderHealth {
+            provider_id: provider.id,
+            status: ProviderHealthStatus::Unknown,
+            message: None,
+            latency_ms: None,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn save_provider(
+    state: State<'_, AppState>,
+    input: ProviderInput,
+) -> AppResult<ProviderConfig> {
+    let existing = match input.id.as_deref() {
+        Some(id) => state.storage.get_provider(id).await?,
+        None => None,
+    };
+    let id = input
+        .id
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| existing.as_ref().map(|provider| provider.id.clone()))
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+    let provider = ProviderConfig {
+        id: id.clone(),
+        kind: input.kind,
+        name: input.name,
+        base_url: input.base_url,
+        model: input.model,
+        enabled: input.enabled,
+        is_default: input.is_default,
+        is_fallback: input.is_fallback,
+        has_secret: existing.as_ref().map(|value| value.has_secret).unwrap_or(false),
+        config: input.config,
+        capabilities: existing
+            .as_ref()
+            .map(|value| value.capabilities.clone())
+            .unwrap_or_default(),
+    };
+    let saved = state.storage.save_provider(&provider).await?;
+
+    if saved.is_default || saved.is_fallback {
+        for mut other in state.storage.list_providers().await? {
+            if other.id == saved.id {
+                continue;
+            }
+            let mut changed = false;
+            if saved.is_default && other.is_default {
+                other.is_default = false;
+                changed = true;
+            }
+            if saved.is_fallback && other.is_fallback {
+                other.is_fallback = false;
+                changed = true;
+            }
+            if changed {
+                let _ = state.storage.save_provider(&other).await;
+            }
+        }
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn delete_provider(state: State<'_, AppState>, provider_id: String) -> AppResult<()> {
+    let _ = state
+        .credentials
+        .delete(&format!("provider/{provider_id}/api_key"))
+        .await;
+    state.storage.delete_provider(&provider_id).await
+}
+
+#[tauri::command]
+pub async fn set_provider_secret(
+    state: State<'_, AppState>,
+    input: ProviderSecretInput,
+) -> AppResult<()> {
+    let key = format!("provider/{}/api_key", input.provider_id);
+    state.credentials.set(&key, &input.secret).await?;
+    sqlx::query("UPDATE translation_providers SET secret_ref = ?, updated_at = ? WHERE id = ?")
+        .bind(&key)
+        .bind(crate::models::now_ms())
+        .bind(&input.provider_id)
+        .execute(state.storage.pool())
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_server_secret(
+    state: State<'_, AppState>,
+    server_id: String,
+    kind: String,
+    secret: String,
+) -> AppResult<()> {
+    let column = match kind.as_str() {
+        "server_password" => "server_password_secret_ref",
+        "nick_password" => "nick_password_secret_ref",
+        "sasl_password" => "sasl_password_secret_ref",
+        other => return Err(AppError::invalid(format!("unsupported secret kind: {other}"))),
+    };
+    let key = format!("server/{server_id}/{kind}");
+    state.credentials.set(&key, &secret).await?;
+    let sql = format!("UPDATE servers SET {column} = ?, updated_at = ? WHERE id = ?");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&key)
+        .bind(crate::models::now_ms())
+        .bind(&server_id)
+        .execute(state.storage.pool())
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn test_provider(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> AppResult<ProviderHealth> {
+    state.translation.test_provider(&provider_id).await
+}
+
+#[tauri::command]
+pub async fn translate_message(
+    state: State<'_, AppState>,
+    request: TranslateMessageRequest,
+) -> AppResult<TranslationView> {
+    state.translation.translate_message(request).await
+}
+
+#[tauri::command]
+pub async fn translate_draft(
+    state: State<'_, AppState>,
+    request: DraftTranslationRequest,
+) -> AppResult<TranslationResult> {
+    state.translation.translate_draft(request).await
+}
+
+#[tauri::command]
+pub async fn get_preferences(state: State<'_, AppState>) -> AppResult<Preferences> {
+    state.storage.get_preferences().await
+}
+
+#[tauri::command]
+pub async fn save_preferences(
+    state: State<'_, AppState>,
+    preferences: Preferences,
+) -> AppResult<()> {
+    state.storage.save_preferences(&preferences).await
+}
+
+#[tauri::command]
+pub async fn set_preference(
+    state: State<'_, AppState>,
+    key: String,
+    value: serde_json::Value,
+) -> AppResult<()> {
+    let preferences = state.storage.get_preferences().await?;
+    let mut json = serde_json::to_value(&preferences)?;
+    let object = json
+        .as_object_mut()
+        .ok_or_else(|| AppError::internal("preferences are not an object"))?;
+    object.insert(key, value);
+    let preferences: Preferences = serde_json::from_value(json)
+        .map_err(|error| AppError::invalid(format!("invalid preference value: {error}")))?;
+    state.storage.save_preferences(&preferences).await
+}
+
+#[tauri::command]
+pub async fn set_conversation_translation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    enabled: bool,
+    target_lang: Option<String>,
+    display_mode: String,
+    provider_id: Option<String>,
+    context_enabled: bool,
+) -> AppResult<()> {
+    state
+        .storage
+        .update_conversation_translation(
+            &conversation_id,
+            enabled,
+            target_lang.as_deref(),
+            &display_mode,
+            provider_id.as_deref(),
+            context_enabled,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn list_conversations(state: State<'_, AppState>) -> AppResult<Vec<Conversation>> {
+    state.storage.list_conversations().await
+}
