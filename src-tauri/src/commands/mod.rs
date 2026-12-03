@@ -213,9 +213,7 @@ pub async fn list_providers(state: State<'_, AppState>) -> AppResult<Vec<Provide
 }
 
 #[tauri::command]
-pub async fn list_provider_health(
-    state: State<'_, AppState>,
-) -> AppResult<Vec<ProviderHealth>> {
+pub async fn list_provider_health(state: State<'_, AppState>) -> AppResult<Vec<ProviderHealth>> {
     Ok(state
         .storage
         .list_providers()
@@ -254,7 +252,10 @@ pub async fn save_provider(
         enabled: input.enabled,
         is_default: input.is_default,
         is_fallback: input.is_fallback,
-        has_secret: existing.as_ref().map(|value| value.has_secret).unwrap_or(false),
+        has_secret: existing
+            .as_ref()
+            .map(|value| value.has_secret)
+            .unwrap_or(false),
         config: input.config,
         capabilities: existing
             .as_ref()
@@ -301,11 +302,9 @@ pub async fn set_provider_secret(
 ) -> AppResult<()> {
     let key = format!("provider/{}/api_key", input.provider_id);
     state.credentials.set(&key, &input.secret).await?;
-    sqlx::query("UPDATE translation_providers SET secret_ref = ?, updated_at = ? WHERE id = ?")
-        .bind(&key)
-        .bind(crate::models::now_ms())
-        .bind(&input.provider_id)
-        .execute(state.storage.pool())
+    state
+        .storage
+        .set_provider_secret_ref(&input.provider_id, Some(&key))
         .await?;
     Ok(())
 }
@@ -317,20 +316,19 @@ pub async fn set_server_secret(
     kind: String,
     secret: String,
 ) -> AppResult<()> {
-    let column = match kind.as_str() {
-        "server_password" => "server_password_secret_ref",
-        "nick_password" => "nick_password_secret_ref",
-        "sasl_password" => "sasl_password_secret_ref",
-        other => return Err(AppError::invalid(format!("unsupported secret kind: {other}"))),
-    };
+    match kind.as_str() {
+        "server_password" | "nick_password" | "sasl_password" => {}
+        other => {
+            return Err(AppError::invalid(format!(
+                "unsupported secret kind: {other}"
+            )));
+        }
+    }
     let key = format!("server/{server_id}/{kind}");
     state.credentials.set(&key, &secret).await?;
-    let sql = format!("UPDATE servers SET {column} = ?, updated_at = ? WHERE id = ?");
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(&key)
-        .bind(crate::models::now_ms())
-        .bind(&server_id)
-        .execute(state.storage.pool())
+    state
+        .storage
+        .set_server_secret_ref(&server_id, &kind, Some(&key))
         .await?;
     Ok(())
 }

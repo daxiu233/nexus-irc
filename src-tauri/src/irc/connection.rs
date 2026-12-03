@@ -73,13 +73,10 @@ impl Connector for DirectConnector {
 
         let client_config = build_client_config(config).await?;
         let connector = TlsConnector::from(Arc::new(client_config));
-        let tls = tokio::time::timeout(
-            TLS_HANDSHAKE_TIMEOUT,
-            connector.connect(server_name, tcp),
-        )
-        .await
-        .map_err(|_| tls_error("TLS handshake timed out"))?
-        .map_err(|error| tls_error(format!("TLS handshake failed: {error}")))?;
+        let tls = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| tls_error("TLS handshake timed out"))?
+            .map_err(|error| tls_error(format!("TLS handshake failed: {error}")))?;
 
         Ok(Box::new(tls))
     }
@@ -135,11 +132,7 @@ async fn load_client_certificate(
 
     let certificates = CertificateDer::pem_slice_iter(&pem)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            tls_error(format!(
-                "failed to parse certificates from {path}: {error}"
-            ))
-        })?;
+        .map_err(|error| tls_error(format!("failed to parse certificates from {path}: {error}")))?;
     if certificates.is_empty() {
         return Err(tls_error(format!(
             "client certificate bundle {path} contains no certificates"

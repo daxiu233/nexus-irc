@@ -1,5 +1,5 @@
 use crate::events::{AppEvent, EventBus};
-use crate::models::{now_ms, ConnectionState, ConnectionStatus};
+use crate::models::{ConnectionState, ConnectionStatus, now_ms};
 use std::sync::{Arc, RwLock};
 
 #[derive(Clone)]

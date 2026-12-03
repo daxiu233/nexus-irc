@@ -86,3 +86,48 @@ export function getSlashCommandQuery(text: string, caret: number): string | null
   if (/\s/.test(text)) return null;
   return text.slice(1);
 }
+
+export function completeChannel(
+  text: string,
+  caret: number,
+  channels: Pick<{ name: string }, "name">[],
+): CompletionResult {
+  const beforeCaret = text.slice(0, caret);
+  const match = /(^|\s)(#[\w[\]\\`^{}|.-]*)$/.exec(beforeCaret);
+  const partial = match?.[2] ?? "";
+  if (!match || partial.length < 1) {
+    return { text, caret, completed: false };
+  }
+
+  const lowerPartial = partial.toLocaleLowerCase();
+  const candidates = channels
+    .map((channel) => channel.name)
+    .filter((name) => name.toLocaleLowerCase().startsWith(lowerPartial))
+    .sort((first, second) => first.localeCompare(second, "en", { sensitivity: "base" }));
+
+  if (candidates.length === 0) {
+    return { text, caret, completed: false };
+  }
+
+  const start = caret - partial.length;
+  const nextText = `${text.slice(0, start)}${candidates[0]}${text.slice(caret)}`;
+  return {
+    text: nextText,
+    caret: start + candidates[0].length,
+    completed: true,
+  };
+}
+
+export function needsDraftTranslation(text: string, targetLang: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.startsWith("/")) return false;
+
+  const hasCjk = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(trimmed);
+  const hasLatin = /[a-z]/i.test(trimmed);
+
+  if (targetLang === "en") return hasCjk;
+  if (targetLang === "zh-CN") return !hasCjk && hasLatin;
+  if (targetLang === "ja") return !/[\u3040-\u30ff]/.test(trimmed) && hasLatin;
+  if (targetLang === "ko") return !/[\uac00-\ud7af]/.test(trimmed) && hasLatin;
+  return false;
+}

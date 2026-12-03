@@ -58,10 +58,10 @@ export function MemberPanel({ width }: MemberPanelProps) {
       style={{ width, minWidth: width, maxWidth: width }}
       aria-label="频道成员"
     >
-      <div className="flex h-[47px] flex-none items-center gap-1 border-b border-[var(--border-subtle)] px-3">
+      <div className="flex h-[52px] flex-none items-center gap-1 border-b border-[var(--border-subtle)] px-3">
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] font-semibold text-[var(--text-primary)]">成员</div>
-          <div className="text-[9.5px] text-[var(--text-tertiary)]">
+          <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">成员</div>
+          <div className="text-[11px] text-[var(--text-tertiary)]">
             {members.length} 人 · {conversation?.name ?? "—"}
           </div>
         </div>
@@ -72,7 +72,7 @@ export function MemberPanel({ width }: MemberPanelProps) {
             aria-label="隐藏成员列表"
             onClick={() => setMemberPanelVisible(false)}
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </Tooltip>
       </div>
@@ -83,7 +83,7 @@ export function MemberPanel({ width }: MemberPanelProps) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="field h-[26px] pl-7 text-[11px]"
+            className="field h-[30px] pl-7 text-[13px]"
             placeholder="筛选成员"
             aria-label="筛选成员"
           />
@@ -92,17 +92,17 @@ export function MemberPanel({ width }: MemberPanelProps) {
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4">
         {grouped.length === 0 ? (
-          <div className="px-2 py-8 text-center text-[11px] text-[var(--text-tertiary)]">
+          <div className="px-2 py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">
             {query ? "没有匹配的成员" : "暂无成员信息"}
           </div>
         ) : (
           grouped.map((group) => (
             <section key={group.label} className="mb-3">
               <div className="flex items-center gap-1.5 px-1 pb-1 pt-1.5">
-                <span className="text-[9.5px] font-semibold uppercase tracking-[0.055em] text-[var(--text-tertiary)]">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.055em] text-[var(--text-tertiary)]">
                   {group.label}
                 </span>
-                <span className="text-[9px] tabular-nums text-[var(--text-quaternary)]">
+                <span className="text-[11.5px] tabular-nums text-[var(--text-quaternary)]">
                   {group.members.length}
                 </span>
               </div>
@@ -125,16 +125,16 @@ export function MemberPanel({ width }: MemberPanelProps) {
                       )}
                     />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[11.5px]">
+                  <span className="min-w-0 flex-1 truncate text-[13px]">
                     {member.prefix ? (
-                      <span className="mr-0.5 font-mono text-[10px] text-[var(--text-tertiary)]">
+                      <span className="mr-0.5 font-mono text-[11px] text-[var(--text-tertiary)]">
                         {member.prefix}
                       </span>
                     ) : null}
                     {member.nick}
                   </span>
                   {member.account ? (
-                    <span className="max-w-[72px] truncate text-[9.5px] text-[var(--text-quaternary)]">
+                    <span className="max-w-[80px] truncate text-[11px] text-[var(--text-quaternary)]">
                       {member.account}
                     </span>
                   ) : (

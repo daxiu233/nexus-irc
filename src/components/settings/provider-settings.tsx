@@ -1,0 +1,535 @@
+import { useEffect, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import {
+  CheckCircle2,
+  CircleAlert,
+  Loader2,
+  Pencil,
+  Plus,
+  Star,
+  StarOff,
+  TestTube2,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  SettingsGroup,
+  SettingsHint,
+  SettingsPageHeader,
+  SettingsRow,
+} from "@/components/settings/settings-controls";
+import { Switch } from "@/components/ui/switch";
+import { errorMessage } from "@/lib/errors";
+import { providerInitial, providerKindLabel } from "@/lib/provider";
+import * as api from "@/services/api";
+import { useAppStore } from "@/stores/app-store";
+import { useChatStore } from "@/stores/chat-store";
+import type { ProviderConfig, ProviderInput, ProviderKind } from "@/types/ipc";
+
+const PROVIDER_KINDS: { value: ProviderKind; label: string }[] = [
+  { value: "deep_l", label: "DeepL" },
+  { value: "google_cloud", label: "Google Cloud Translation" },
+  { value: "open_ai", label: "OpenAI" },
+  { value: "open_ai_compatible", label: "OpenAI Compatible" },
+  { value: "ollama", label: "Ollama" },
+  { value: "libre_translate", label: "LibreTranslate" },
+];
+
+interface ProviderFormState {
+  name: string;
+  kind: ProviderKind;
+  baseUrl: string;
+  model: string;
+  enabled: boolean;
+  isDefault: boolean;
+  isFallback: boolean;
+}
+
+function formFromProvider(provider: ProviderConfig | null): ProviderFormState {
+  if (!provider) {
+    return {
+      name: "",
+      kind: "open_ai_compatible",
+      baseUrl: "",
+      model: "",
+      enabled: true,
+      isDefault: false,
+      isFallback: false,
+    };
+  }
+  return {
+    name: provider.name,
+    kind: provider.kind,
+    baseUrl: provider.baseUrl ?? "",
+    model: provider.model ?? "",
+    enabled: provider.enabled,
+    isDefault: provider.isDefault,
+    isFallback: provider.isFallback,
+  };
+}
+
+function ProviderFormDialog({
+  open,
+  provider,
+  onOpenChange,
+}: {
+  open: boolean;
+  provider: ProviderConfig | null;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const upsertProvider = useChatStore((state) => state.upsertProvider);
+  const pushToast = useAppStore((state) => state.pushToast);
+  const [form, setForm] = useState<ProviderFormState>(() => formFromProvider(provider));
+  const [secret, setSecret] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setForm(formFromProvider(provider));
+    setSecret("");
+    setSaving(false);
+    setError(null);
+  }, [open, provider]);
+
+  const update = <K extends keyof ProviderFormState>(
+    key: K,
+    value: ProviderFormState[K],
+  ) => {
+    setForm((current) => {
+      const next = { ...current, [key]: value };
+      if (key === "isDefault" && value === true) next.isFallback = false;
+      if (key === "isFallback" && value === true) next.isDefault = false;
+      return next;
+    });
+  };
+
+  const save = async () => {
+    if (saving) return;
+    const name = form.name.trim() || providerKindLabel(form.kind);
+    setSaving(true);
+    setError(null);
+    try {
+      const input: ProviderInput = {
+        id: provider?.id ?? null,
+        kind: form.kind,
+        name,
+        baseUrl: form.baseUrl.trim() || null,
+        model: form.model.trim() || null,
+        enabled: form.enabled,
+        isDefault: form.isDefault,
+        isFallback: form.isFallback,
+        config: provider?.config ?? {},
+      };
+      const saved = await api.saveProvider(input);
+      if (secret.trim()) {
+        await api.setProviderSecret(saved.id, secret.trim());
+      }
+      upsertProvider({
+        ...saved,
+        hasSecret: saved.hasSecret || Boolean(secret.trim()),
+      });
+      pushToast(provider ? "翻译服务已更新" : "翻译服务已添加", "success");
+      onOpenChange(false);
+    } catch (saveError) {
+      setError(errorMessage(saveError));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content className="dialog-content fixed left-1/2 top-1/2 z-[88] max-h-[86vh] w-[min(520px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[13px] border border-[var(--border)] bg-[var(--bg-elevated)] p-0 shadow-[var(--shadow-dialog)]">
+          <div className="flex items-start gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
+            <div className="min-w-0 flex-1">
+              <Dialog.Title className="text-[14px] font-semibold text-[var(--text-primary)]">
+                {provider ? "编辑翻译服务" : "添加翻译服务"}
+              </Dialog.Title>
+              <Dialog.Description className="mt-0.5 text-[10.5px] leading-4 text-[var(--text-tertiary)]">
+                API Key 会保存到系统凭据存储，不会写入偏好设置或日志。
+              </Dialog.Description>
+            </div>
+            <Dialog.Close asChild>
+              <button type="button" className="ui-icon-button h-6 w-6" aria-label="关闭">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </Dialog.Close>
+          </div>
+
+          <div className="space-y-3.5 px-5 py-4">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
+                  名称
+                </span>
+                <input
+                  className="field"
+                  value={form.name}
+                  onChange={(event) => update("name", event.target.value)}
+                  placeholder={providerKindLabel(form.kind)}
+                  autoFocus
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
+                  服务类型
+                </span>
+                <select
+                  className="field"
+                  value={form.kind}
+                  onChange={(event) => update("kind", event.target.value as ProviderKind)}
+                >
+                  {PROVIDER_KINDS.map((kind) => (
+                    <option key={kind.value} value={kind.value}>
+                      {kind.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <label className="block">
+              <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
+                API 地址
+              </span>
+              <input
+                className="field font-mono text-[11px]"
+                value={form.baseUrl}
+                onChange={(event) => update("baseUrl", event.target.value)}
+                placeholder="https://api.example.com/v1"
+                spellCheck={false}
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
+                  模型
+                </span>
+                <input
+                  className="field font-mono text-[11px]"
+                  value={form.model}
+                  onChange={(event) => update("model", event.target.value)}
+                  placeholder="gpt-5-mini"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
+                  API Key {provider?.hasSecret ? "· 已保存" : ""}
+                </span>
+                <input
+                  className="field font-mono text-[11px]"
+                  type="password"
+                  value={secret}
+                  onChange={(event) => setSecret(event.target.value)}
+                  placeholder={provider?.hasSecret ? "留空则保留现有 Key" : "sk-…"}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+            </div>
+
+            <div className="rounded-lg border border-[var(--border-subtle)]">
+              <div className="flex items-center justify-between px-3 py-2">
+                <span className="text-[11.5px] text-[var(--text-primary)]">启用服务</span>
+                <Switch
+                  checked={form.enabled}
+                  onCheckedChange={(value) => update("enabled", value)}
+                  label="启用服务"
+                />
+              </div>
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
+                <span className="text-[11.5px] text-[var(--text-primary)]">设为默认服务</span>
+                <Switch
+                  checked={form.isDefault}
+                  onCheckedChange={(value) => update("isDefault", value)}
+                  label="设为默认服务"
+                />
+              </div>
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
+                <span className="text-[11.5px] text-[var(--text-primary)]">失败时作为备用</span>
+                <Switch
+                  checked={form.isFallback}
+                  onCheckedChange={(value) => update("isFallback", value)}
+                  label="失败时作为备用"
+                />
+              </div>
+            </div>
+
+            {error ? (
+              <div className="flex items-start gap-2 rounded-md border border-[var(--red)]/20 bg-[var(--bg-message-mention)] px-3 py-2 text-[10.5px] leading-4 text-[var(--red)]">
+                <CircleAlert className="mt-0.5 h-3 w-3 shrink-0" />
+                <span className="break-words">{error}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-hover)] px-5 py-3">
+            <Dialog.Close asChild>
+              <button type="button" className="ui-text-button" data-variant="ghost">
+                取消
+              </button>
+            </Dialog.Close>
+            <button
+              type="button"
+              className="ui-text-button"
+              data-variant="primary"
+              disabled={saving}
+              onClick={() => void save()}
+            >
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              {saving ? "正在保存…" : "保存服务"}
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function providerInput(
+  provider: ProviderConfig,
+  patch: Partial<Pick<ProviderInput, "enabled" | "isDefault" | "isFallback">>,
+): ProviderInput {
+  return {
+    id: provider.id,
+    kind: provider.kind,
+    name: provider.name,
+    baseUrl: provider.baseUrl,
+    model: provider.model,
+    enabled: patch.enabled ?? provider.enabled,
+    isDefault: patch.isDefault ?? provider.isDefault,
+    isFallback: patch.isFallback ?? provider.isFallback,
+    config: provider.config,
+  };
+}
+
+export function ProviderSettings() {
+  const providers = useChatStore((state) => state.providers);
+  const providerHealth = useChatStore((state) => state.providerHealth);
+  const upsertProvider = useChatStore((state) => state.upsertProvider);
+  const removeProvider = useChatStore((state) => state.removeProvider);
+  const updateProviderHealth = useChatStore((state) => state.updateProviderHealth);
+  const pushToast = useAppStore((state) => state.pushToast);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<ProviderConfig | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+
+  const testProvider = async (provider: ProviderConfig) => {
+    if (testingId) return;
+    setTestingId(provider.id);
+    try {
+      const health = await api.testProvider(provider.id);
+      updateProviderHealth(health);
+      pushToast(
+        `${provider.name}：${health.message ?? (health.status === "ok" ? "连接正常" : "连接失败")}`,
+        health.status === "error" ? "error" : "success",
+      );
+    } catch (error) {
+      pushToast(errorMessage(error), "error");
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const patchProvider = async (
+    provider: ProviderConfig,
+    patch: Partial<Pick<ProviderInput, "enabled" | "isDefault" | "isFallback">>,
+  ) => {
+    try {
+      const saved = await api.saveProvider(providerInput(provider, patch));
+      upsertProvider({ ...saved, hasSecret: provider.hasSecret });
+    } catch (error) {
+      pushToast(errorMessage(error), "error");
+    }
+  };
+
+  const deleteProvider = async (provider: ProviderConfig) => {
+    if (!window.confirm(`删除翻译服务 “${provider.name}”？`)) return;
+    try {
+      await api.deleteProvider(provider.id);
+      removeProvider(provider.id);
+      pushToast("翻译服务已删除", "success");
+    } catch (error) {
+      pushToast(errorMessage(error), "error");
+    }
+  };
+
+  return (
+    <div>
+      <div className="mb-5 flex items-start justify-between gap-6">
+        <SettingsPageHeader
+          title="AI 服务商"
+          description="配置翻译服务、默认服务与失败备用服务。自动切换备用服务可能产生额外费用，请确认服务商计费方式。"
+        />
+        <button
+          type="button"
+          className="ui-text-button mt-1"
+          data-variant="primary"
+          onClick={() => {
+            setEditing(null);
+            setFormOpen(true);
+          }}
+        >
+          <Plus className="h-3.5 w-3.5" />
+          添加服务商
+        </button>
+      </div>
+
+      <SettingsGroup title="已配置服务" description="API Key 使用系统 Keychain 存储，界面只显示是否已配置。">
+        {providers.length === 0 ? (
+          <div className="px-4 py-10 text-center text-[11.5px] text-[var(--text-tertiary)]">
+            还没有翻译服务。添加 DeepL、OpenAI 或本地 Ollama 后即可开始翻译。
+          </div>
+        ) : (
+          providers.map((provider) => {
+            const health = providerHealth[provider.id];
+            return (
+              <div key={provider.id} className="settings-row items-start">
+                <span className="provider-logo mt-0.5">
+                  {providerInitial(provider.name)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                      {provider.name}
+                    </span>
+                    {providerKindLabel(provider.kind) !== provider.name ? (
+                      <span className="text-[10px] text-[var(--text-tertiary)]">
+                        {providerKindLabel(provider.kind)}
+                      </span>
+                    ) : null}
+                    {provider.isDefault ? (
+                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[8.5px] font-semibold text-[var(--accent)]">
+                        默认
+                      </span>
+                    ) : null}
+                    {provider.isFallback ? (
+                      <span className="rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[8.5px] font-semibold text-[var(--text-secondary)]">
+                        备用
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9.5px] text-[var(--text-tertiary)]">
+                    <span className="max-w-[260px] truncate font-mono">
+                      {provider.baseUrl ?? "使用官方默认地址"}
+                    </span>
+                    {provider.model ? (
+                      <span className="font-mono">{provider.model}</span>
+                    ) : null}
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="progress-dot"
+                        data-status={health?.status ?? "unknown"}
+                      />
+                      {health?.message ??
+                        (health?.status === "ok" ? "可用" : "尚未测试")}
+                      {health?.latencyMs != null ? ` · ${health.latencyMs} ms` : ""}
+                    </span>
+                    <span>{provider.hasSecret ? "API Key 已保存" : "无需 API Key"}</span>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    className="ui-text-button h-6 px-2 text-[10px]"
+                    onClick={() => void testProvider(provider)}
+                    disabled={testingId === provider.id}
+                  >
+                    {testingId === provider.id ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <TestTube2 className="h-3 w-3" />
+                    )}
+                    测试
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-icon-button h-6 w-6"
+                    aria-label={provider.isDefault ? "已是默认服务" : "设为默认服务"}
+                    title={provider.isDefault ? "已是默认服务" : "设为默认服务"}
+                    disabled={provider.isDefault}
+                    onClick={() => void patchProvider(provider, { isDefault: true })}
+                  >
+                    {provider.isDefault ? (
+                      <Star className="h-3 w-3 fill-current text-[var(--orange)]" />
+                    ) : (
+                      <StarOff className="h-3 w-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-icon-button h-6 w-6"
+                    aria-label="编辑服务"
+                    title="编辑服务"
+                    onClick={() => {
+                      setEditing(provider);
+                      setFormOpen(true);
+                    }}
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-icon-button h-6 w-6"
+                    aria-label="删除服务"
+                    title="删除服务"
+                    onClick={() => void deleteProvider(provider)}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                  <Switch
+                    checked={provider.enabled}
+                    onCheckedChange={(enabled) =>
+                      void patchProvider(provider, { enabled })
+                    }
+                    label={`${provider.name} 启用状态`}
+                    className="ml-1"
+                  />
+                </div>
+              </div>
+            );
+          })
+        )}
+      </SettingsGroup>
+
+      <SettingsGroup title="故障转移">
+        <SettingsRow
+          label="自动切换备用服务"
+          description="默认服务失败或超时后，按备用服务顺序重试。当前 Phase 1 使用后端配置。"
+          control={
+            <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--green)]">
+              <CheckCircle2 className="h-3 w-3" />
+              已启用
+            </span>
+          }
+        />
+        <SettingsRow
+          label="请求失败原因"
+          description="错误信息会写入结构化日志；界面只显示可读摘要，不包含 API Key 或请求正文。"
+          control={
+            <span className="text-[10px] text-[var(--text-tertiary)]">
+              脱敏显示
+            </span>
+          }
+        />
+      </SettingsGroup>
+
+      <SettingsHint>
+        提示：自动故障转移可能把内容发送给第二家服务商。若对隐私敏感，请关闭备用服务或使用本地
+        Ollama。
+      </SettingsHint>
+
+      <ProviderFormDialog
+        open={formOpen}
+        provider={editing}
+        onOpenChange={setFormOpen}
+      />
+    </div>
+  );
+}

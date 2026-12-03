@@ -1,51 +1,111 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import { useEffect } from "react";
+import { ChannelSidebar } from "@/components/layout/channel-sidebar";
+import { MemberPanel } from "@/components/layout/member-panel";
+import { NetworkRail } from "@/components/layout/network-rail";
+import { SidebarResizer } from "@/components/layout/sidebar-resizer";
+import { TitleBar } from "@/components/layout/title-bar";
+import { ChatWorkspace } from "@/components/chat/chat-workspace";
+import { CommandPalette } from "@/components/command-palette/command-palette";
+import { JoinChannelDialog } from "@/components/chat/join-channel-dialog";
+import { Onboarding } from "@/components/onboarding/onboarding";
+import { SettingsPanel } from "@/components/settings/settings-panel";
+import { ToastViewport } from "@/components/ui/toast-viewport";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAppearance } from "@/hooks/use-appearance";
+import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
+import { subscribeToBackendEvents } from "@/services/events";
+import { useAppStore } from "@/stores/app-store";
+import { useChatStore } from "@/stores/chat-store";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+export default function App() {
+  const channelWidth = useAppStore((state) => state.channelWidth);
+  const memberWidth = useAppStore((state) => state.memberWidth);
+  const channelSidebarVisible = useAppStore((state) => state.channelSidebarVisible);
+  const memberPanelVisible = useAppStore((state) => state.memberPanelVisible);
+  const settingsOpen = useAppStore((state) => state.settingsOpen);
+  const onboardingOpen = useAppStore((state) => state.onboardingOpen);
+  const setChannelWidth = useAppStore((state) => state.setChannelWidth);
+  const setMemberWidth = useAppStore((state) => state.setMemberWidth);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  useAppearance();
+  useGlobalShortcuts();
+
+  useEffect(() => {
+    void useChatStore.getState().initialize();
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+
+    void subscribeToBackendEvents().then((cleanup) => {
+      if (disposed) {
+        cleanup();
+        return;
+      }
+      unsubscribe = cleanup;
+    });
+
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, []);
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+    <TooltipProvider delayDuration={450} skipDelayDuration={250}>
+      <div className="app-shell relative">
+        <TitleBar />
 
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
+        <div className="app-body">
+          <NetworkRail />
+
+          {channelSidebarVisible ? (
+            <div
+              className="relative flex-none"
+              style={{ width: channelWidth }}
+              data-testid="channel-sidebar-shell"
+            >
+              <ChannelSidebar width={channelWidth} />
+              <SidebarResizer
+                side="right"
+                label="调整频道侧边栏宽度"
+                value={channelWidth}
+                min={208}
+                max={360}
+                onResize={setChannelWidth}
+              />
+            </div>
+          ) : null}
+
+          <ChatWorkspace />
+
+          {memberPanelVisible ? (
+            <div
+              className="relative flex-none"
+              style={{ width: memberWidth }}
+              data-testid="member-panel-shell"
+            >
+              <SidebarResizer
+                side="left"
+                label="调整成员面板宽度"
+                value={memberWidth}
+                min={188}
+                max={300}
+                invert
+                onResize={setMemberWidth}
+              />
+              <MemberPanel width={memberWidth} />
+            </div>
+          ) : null}
+        </div>
+
+        <CommandPalette />
+        {settingsOpen ? <SettingsPanel /> : null}
+        {onboardingOpen ? <Onboarding /> : null}
+        <JoinChannelDialog />
+        <ToastViewport />
       </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    </TooltipProvider>
   );
 }
-
-export default App;

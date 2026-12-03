@@ -16,8 +16,6 @@ import type {
 
 const NOW = Date.now();
 
-const minutesAgo = (minutes: number) => NOW - minutes * 60_000;
-
 function translation(
   content: string,
   providerName = "DeepL",

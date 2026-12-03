@@ -22,6 +22,7 @@ import type {
   ProviderInput,
   SearchHit,
   SendMessageRequest,
+  ServerConfig,
   TranslationView,
   TranslationResult,
   TranslateMessageRequest,
@@ -43,19 +44,31 @@ export async function getBootstrap(): Promise<Bootstrap> {
   return invoke<Bootstrap>("bootstrap");
 }
 
-export async function listMessages(conversationId: string): Promise<MessagePage> {
+export async function listMessages(
+  conversationId: string,
+  options: { limit?: number; before?: number | null } = {},
+): Promise<MessagePage> {
+  const limit = options.limit ?? 200;
+  const before = options.before ?? null;
+
   if (isDemoMode()) {
+    const all = demoMessagesByConversation[conversationId] ?? [];
+    const filtered =
+      before === null ? all : all.filter((message) => message.timestamp < before);
+    const start = Math.max(0, filtered.length - limit);
     return {
-      messages: structuredClone(demoMessagesByConversation[conversationId] ?? []),
-      hasMore: false,
+      messages: structuredClone(filtered.slice(start)),
+      hasMore: start > 0,
     };
   }
 
-  return invoke<MessagePage>("list_messages", {
+  const page = await invoke<MessagePage>("list_messages", {
     conversationId,
-    limit: 200,
-    before: null,
+    limit,
+    before,
   });
+  page.messages.sort((a, b) => a.timestamp - b.timestamp);
+  return page;
 }
 
 export async function listMembers(conversationId: string): Promise<Member[]> {
@@ -93,6 +106,25 @@ export async function connectServer(serverId: string): Promise<void> {
 export async function disconnectServer(serverId: string): Promise<void> {
   if (isDemoMode()) return;
   await invoke("disconnect_server", { serverId });
+}
+
+export async function createServer(server: ServerConfig): Promise<ServerConfig> {
+  if (isDemoMode()) {
+    return {
+      ...structuredClone(server),
+      id: server.id || `demo-${Date.now()}`,
+    };
+  }
+  return invoke<ServerConfig>("create_server", { server });
+}
+
+export async function setServerSecret(
+  serverId: string,
+  kind: "server_password" | "nick_password" | "sasl_password",
+  secret: string,
+): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("set_server_secret", { serverId, kind, secret });
 }
 
 export async function translateMessage(
@@ -217,6 +249,11 @@ export async function saveProvider(input: ProviderInput): Promise<ProviderConfig
   return invoke<ProviderConfig>("save_provider", { input });
 }
 
+export async function deleteProvider(providerId: string): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("delete_provider", { providerId });
+}
+
 export async function setProviderSecret(providerId: string, secret: string): Promise<void> {
   if (isDemoMode()) return;
   await invoke("set_provider_secret", { input: { providerId, secret } });
@@ -242,15 +279,34 @@ export async function setConnectionState(
 }
 
 function mockDraftTranslation(text: string, targetLang: string): string {
+  const samples: Record<string, string> = {
+    "你好，有人知道如何配置 SASL 吗？":
+      "Hello, does anyone know how to configure SASL?",
+    "有人知道如何解决这个连接问题吗？":
+      "Does anyone know how to solve this connection issue?",
+    "谢谢，明天见。": "Thanks, see you tomorrow.",
+    "这个频道有人吗？": "Is anyone in this channel?",
+  };
+  if (targetLang === "en" && samples[text.trim()]) {
+    return samples[text.trim()];
+  }
+
   if (targetLang === "en") {
-    return text
+    const translated = text
       .replaceAll("翻译", "translate")
       .replaceAll("消息", "messages")
       .replaceAll("频道", "channel")
       .replaceAll("你好", "Hello")
       .replaceAll("谢谢", "Thanks")
       .replaceAll("明天", "tomorrow")
-      .replaceAll("今天", "today");
+      .replaceAll("今天", "today")
+      .replaceAll("，", ", ")
+      .replaceAll("。", ".")
+      .replaceAll("？", "?")
+      .replaceAll("！", "!");
+    return /[\u3400-\u9fff]/.test(translated)
+      ? `Translation preview: ${translated}`
+      : translated;
   }
 
   if (/^[\x00-\x7F\s]*$/.test(text)) {

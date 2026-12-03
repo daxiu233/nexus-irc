@@ -1,8 +1,8 @@
+mod commands;
 mod error;
 mod events;
 mod irc;
 mod models;
-mod commands;
 mod security;
 mod state;
 mod storage;

@@ -62,9 +62,15 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      if (key === "n" && event.shiftKey) {
+      if (key === "m" && event.shiftKey) {
         event.preventDefault();
         app.setMemberPanelVisible(!app.memberPanelVisible);
+        return;
+      }
+
+      if (key === "b" && !event.shiftKey) {
+        event.preventDefault();
+        app.setChannelSidebarVisible(!app.channelSidebarVisible);
         return;
       }
 

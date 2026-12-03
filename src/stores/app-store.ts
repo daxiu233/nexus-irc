@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { setPreference } from "@/services/api";
-import type { Density, Preferences, Theme } from "@/types/ipc";
+import type { Density, DisplayMode, Preferences, Theme } from "@/types/ipc";
 
 export type SettingsSection =
   | "general"
@@ -25,10 +25,19 @@ interface PersistedLayout {
   memberWidth: number;
   memberPanelVisible: boolean;
   channelSidebarVisible: boolean;
-  showSystemMessages: boolean;
-  sendOnEnter: boolean;
-  notificationsEnabled: boolean;
-  onboardingCompleted: boolean;
+  showSystemMessages?: boolean;
+  sendOnEnter?: boolean;
+  notificationsEnabled?: boolean;
+  notifyMentions?: boolean;
+  notifyDirectMessages?: boolean;
+  notifyKeywords?: boolean;
+  allowCloudTranslation?: boolean;
+  diagnosticLogs?: boolean;
+  redactSecrets?: boolean;
+  onboardingCompleted?: boolean;
+  defaultDisplayMode?: DisplayMode;
+  defaultTargetLang?: string;
+  defaultTranslationEnabled?: boolean;
 }
 
 interface AppState {
@@ -38,6 +47,19 @@ interface AppState {
   memberWidth: number;
   memberPanelVisible: boolean;
   channelSidebarVisible: boolean;
+  showSystemMessages: boolean;
+  sendOnEnter: boolean;
+  notificationsEnabled: boolean;
+  notifyMentions: boolean;
+  notifyDirectMessages: boolean;
+  notifyKeywords: boolean;
+  allowCloudTranslation: boolean;
+  diagnosticLogs: boolean;
+  redactSecrets: boolean;
+  onboardingCompleted: boolean;
+  defaultDisplayMode: DisplayMode;
+  defaultTargetLang: string;
+  defaultTranslationEnabled: boolean;
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   commandPaletteOpen: boolean;
@@ -57,6 +79,15 @@ interface AppState {
   setShowSystemMessages: (visible: boolean) => void;
   setSendOnEnter: (enabled: boolean) => void;
   setNotificationsEnabled: (enabled: boolean) => void;
+  setNotifyMentions: (enabled: boolean) => void;
+  setNotifyDirectMessages: (enabled: boolean) => void;
+  setNotifyKeywords: (enabled: boolean) => void;
+  setAllowCloudTranslation: (enabled: boolean) => void;
+  setDiagnosticLogs: (enabled: boolean) => void;
+  setRedactSecrets: (enabled: boolean) => void;
+  setDefaultDisplayMode: (mode: DisplayMode) => void;
+  setDefaultTargetLang: (lang: string) => void;
+  setDefaultTranslationEnabled: (enabled: boolean) => void;
   applyPreferences: (preferences: Preferences) => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
@@ -95,9 +126,10 @@ function readLayout(): Partial<PersistedLayout> {
   }
 }
 
-function persistLayout(layout: PersistedLayout): void {
+function persistLayout(layout: Partial<PersistedLayout>): void {
   try {
-    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+    const merged = { ...readLayout(), ...layout };
+    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(merged));
   } catch {
     // Layout persistence is a convenience, not a core requirement.
   }
@@ -116,14 +148,23 @@ const storedLayout = readLayout();
 export const useAppStore = create<AppState>()((set, get) => ({
   theme: readTheme(),
   density: "comfortable",
-  channelWidth: storedLayout.channelWidth ?? 252,
-  memberWidth: storedLayout.memberWidth ?? 220,
+  channelWidth: storedLayout.channelWidth ?? 264,
+  memberWidth: storedLayout.memberWidth ?? 244,
   memberPanelVisible: storedLayout.memberPanelVisible ?? true,
   channelSidebarVisible: storedLayout.channelSidebarVisible ?? true,
-  showSystemMessages: true,
-  sendOnEnter: true,
-  notificationsEnabled: true,
-  onboardingCompleted: true,
+  showSystemMessages: storedLayout.showSystemMessages ?? true,
+  sendOnEnter: storedLayout.sendOnEnter ?? true,
+  notificationsEnabled: storedLayout.notificationsEnabled ?? true,
+  notifyMentions: storedLayout.notifyMentions ?? true,
+  notifyDirectMessages: storedLayout.notifyDirectMessages ?? true,
+  notifyKeywords: storedLayout.notifyKeywords ?? false,
+  allowCloudTranslation: storedLayout.allowCloudTranslation ?? true,
+  diagnosticLogs: storedLayout.diagnosticLogs ?? false,
+  redactSecrets: storedLayout.redactSecrets ?? true,
+  onboardingCompleted: storedLayout.onboardingCompleted ?? false,
+  defaultDisplayMode: storedLayout.defaultDisplayMode ?? "bilingual",
+  defaultTargetLang: storedLayout.defaultTargetLang ?? "zh-CN",
+  defaultTranslationEnabled: storedLayout.defaultTranslationEnabled ?? true,
   settingsOpen: false,
   settingsSection: "general",
   commandPaletteOpen: false,
@@ -199,17 +240,66 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   setShowSystemMessages: (showSystemMessages) => {
     set({ showSystemMessages });
+    persistLayout({ showSystemMessages });
     syncPreference("showSystemMessages", showSystemMessages);
   },
 
   setSendOnEnter: (sendOnEnter) => {
     set({ sendOnEnter });
+    persistLayout({ sendOnEnter });
     syncPreference("sendOnEnter", sendOnEnter);
   },
 
   setNotificationsEnabled: (notificationsEnabled) => {
     set({ notificationsEnabled });
+    persistLayout({ notificationsEnabled });
     syncPreference("notificationsEnabled", notificationsEnabled);
+  },
+
+  setNotifyMentions: (notifyMentions) => {
+    set({ notifyMentions });
+    persistLayout({ notifyMentions });
+  },
+
+  setNotifyDirectMessages: (notifyDirectMessages) => {
+    set({ notifyDirectMessages });
+    persistLayout({ notifyDirectMessages });
+  },
+
+  setNotifyKeywords: (notifyKeywords) => {
+    set({ notifyKeywords });
+    persistLayout({ notifyKeywords });
+  },
+
+  setAllowCloudTranslation: (allowCloudTranslation) => {
+    set({ allowCloudTranslation });
+    persistLayout({ allowCloudTranslation });
+  },
+
+  setDiagnosticLogs: (diagnosticLogs) => {
+    set({ diagnosticLogs });
+    persistLayout({ diagnosticLogs });
+  },
+
+  setRedactSecrets: (redactSecrets) => {
+    set({ redactSecrets });
+    persistLayout({ redactSecrets });
+  },
+
+  setDefaultDisplayMode: (defaultDisplayMode) => {
+    set({ defaultDisplayMode });
+    persistLayout({ defaultDisplayMode });
+    syncPreference("defaultDisplayMode", defaultDisplayMode);
+  },
+
+  setDefaultTargetLang: (defaultTargetLang) => {
+    set({ defaultTargetLang });
+    persistLayout({ defaultTargetLang });
+  },
+
+  setDefaultTranslationEnabled: (defaultTranslationEnabled) => {
+    set({ defaultTranslationEnabled });
+    persistLayout({ defaultTranslationEnabled });
   },
 
   applyPreferences: (preferences) => {
@@ -223,6 +313,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       sendOnEnter: preferences.sendOnEnter,
       notificationsEnabled: preferences.notificationsEnabled,
       onboardingCompleted: preferences.onboardingCompleted,
+      defaultDisplayMode: preferences.defaultDisplayMode,
       onboardingOpen: preferences.onboardingCompleted ? false : true,
       onboardingStep: 0,
     });
@@ -256,6 +347,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   completeOnboarding: () => {
     set({ onboardingOpen: false, onboardingCompleted: true });
+    persistLayout({ onboardingCompleted: true });
     syncPreference("onboardingCompleted", true);
   },
 

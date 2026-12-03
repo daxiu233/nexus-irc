@@ -2,27 +2,40 @@ use crate::models::{
     ConnectionStatus, Conversation, Member, Message, ProviderHealth, TranslationView,
 };
 use serde::Serialize;
+use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast;
 
-pub const EVENT_NAME: &str = "nexus://event";
-
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AppEvent {
-    ServerStatus { status: ConnectionStatus },
-    MessageCreated { message: Message },
-    MessageUpdated { message: Message },
+    ServerStatus {
+        status: ConnectionStatus,
+    },
+    MessageCreated {
+        message: Message,
+    },
+    MessageUpdated {
+        message: Message,
+    },
     TranslationUpdated {
         message_id: String,
         translation: TranslationView,
     },
-    ConversationUpdated { conversation: Conversation },
+    ConversationUpdated {
+        conversation: Conversation,
+    },
     MembersUpdated {
         conversation_id: String,
         members: Vec<Member>,
     },
-    ProviderHealthChanged { health: ProviderHealth },
+    ProviderHealthChanged {
+        health: ProviderHealth,
+    },
     Notification {
         conversation_id: String,
         title: String,
@@ -55,7 +68,48 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
         loop {
             match rx.recv().await {
                 Ok(event) => {
-                    if let Err(error) = app.emit(EVENT_NAME, event) {
+                    let result = match event {
+                        AppEvent::ServerStatus { status } => {
+                            app.emit("irc://status", json!({ "status": status }))
+                        }
+                        AppEvent::MessageCreated { message }
+                        | AppEvent::MessageUpdated { message } => {
+                            app.emit("irc://message", message)
+                        }
+                        AppEvent::TranslationUpdated {
+                            message_id,
+                            translation,
+                        } => app.emit(
+                            "irc://message-translation",
+                            json!({ "messageId": message_id, "translation": translation }),
+                        ),
+                        AppEvent::ConversationUpdated { conversation } => {
+                            app.emit("irc://conversation", conversation)
+                        }
+                        AppEvent::MembersUpdated {
+                            conversation_id,
+                            members,
+                        } => app.emit(
+                            "irc://members",
+                            json!({ "conversationId": conversation_id, "members": members }),
+                        ),
+                        AppEvent::ProviderHealthChanged { health } => {
+                            app.emit("translation://provider-health", health)
+                        }
+                        AppEvent::Notification {
+                            conversation_id,
+                            title,
+                            body,
+                        } => app.emit(
+                            "app://notification",
+                            json!({
+                                "conversationId": conversation_id,
+                                "title": title,
+                                "body": body
+                            }),
+                        ),
+                    };
+                    if let Err(error) = result {
                         tracing::warn!(%error, "failed to emit app event");
                     }
                 }

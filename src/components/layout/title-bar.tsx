@@ -37,14 +37,14 @@ export function TitleBar() {
         <span className="app-logo">
           <MessagesSquare className="h-[13px] w-[13px]" strokeWidth={2.2} />
         </span>
-        <span className="text-[12px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+        <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
           Nexus
         </span>
-        <span className="text-[11px] font-medium text-[var(--text-tertiary)]">IRC</span>
+        <span className="text-[11.5px] font-medium text-[var(--text-tertiary)]">IRC</span>
       </div>
 
       <div
-        className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-[var(--text-tertiary)]"
+        className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] text-[var(--text-tertiary)]"
         data-tauri-drag-region
       >
         {activeServer && activeConversation ? (
@@ -64,7 +64,7 @@ export function TitleBar() {
         type="button"
         className={cn(
           "group mr-2 flex h-[27px] w-[196px] items-center gap-2 rounded-md border border-[var(--border-subtle)]",
-          "bg-[var(--bg-elevated)] px-2 text-left text-[11px] text-[var(--text-tertiary)]",
+          "bg-[var(--bg-elevated)] px-2 text-left text-[13px] text-[var(--text-tertiary)]",
           "shadow-[0_1px_1px_rgba(0,0,0,0.025)] transition-colors hover:border-[var(--border)]",
         )}
         onClick={() => setCommandPaletteOpen(true)}
@@ -74,7 +74,7 @@ export function TitleBar() {
         <span className="flex-1">搜索或跳转</span>
         <span className="flex items-center gap-0.5">
           <Command className="h-2.5 w-2.5" />
-          <span className="text-[10px]">K</span>
+          <span className="text-[11px]">K</span>
         </span>
       </button>
 

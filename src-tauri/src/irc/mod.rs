@@ -10,4 +10,5 @@ mod session;
 mod state;
 mod status;
 
+#[allow(unused_imports)]
 pub use manager::{IrcManager, SharedIrc};

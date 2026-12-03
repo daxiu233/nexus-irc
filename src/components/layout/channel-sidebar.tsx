@@ -159,7 +159,7 @@ function ChannelRow({ conversation }: { conversation: Conversation }) {
             strokeWidth={2}
           />
         )}
-        <span className="min-w-0 flex-1 truncate text-[12px]">{conversation.name}</span>
+        <span className="min-w-0 flex-1 truncate text-[13.5px]">{conversation.name}</span>
         {conversation.isFavorite ? (
           <Star
             className="h-2.5 w-2.5 shrink-0 fill-current text-[var(--orange-bright)] opacity-70"
@@ -190,7 +190,7 @@ function SidebarSection({
     <section className="mb-1">
       <button
         type="button"
-        className="flex h-[26px] w-full items-center gap-1 px-1.5 text-left text-[9.5px] font-semibold uppercase tracking-[0.055em] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+        className="flex h-[30px] w-full items-center gap-1 px-1.5 text-left text-[11px] font-semibold uppercase tracking-[0.055em] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
         onClick={onToggle}
         aria-expanded={open}
       >
@@ -241,7 +241,10 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     (conversation.topic ?? "").toLocaleLowerCase().includes(normalizedQuery);
 
   const favorites = serverConversations.filter(
-    (conversation) => conversation.isFavorite && matches(conversation),
+    (conversation) =>
+      conversation.kind === "channel" &&
+      conversation.isFavorite &&
+      matches(conversation),
   );
   const channels = serverConversations.filter(
     (conversation) =>
@@ -276,10 +279,10 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           {activeServer?.config.name.slice(0, 2).toLocaleUpperCase() ?? "IRC"}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[12px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+          <div className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
             {activeServer?.config.name ?? "未连接"}
           </div>
-          <div className="flex items-center gap-1 text-[9px] text-[var(--text-tertiary)]">
+          <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-tertiary)]">
             <span
               className={cn(
                 "h-1 w-1 rounded-full",
@@ -322,7 +325,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
         <label className="relative block">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-tertiary)]" />
           <input
-            className="field h-[27px] pl-7 pr-7 text-[11.5px]"
+            className="field h-[30px] pl-7 pr-7 text-[13px]"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="筛选频道"
@@ -344,7 +347,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
               <X className="h-3 w-3" />
             </button>
           ) : (
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[9px] text-[var(--text-quaternary)]">
+            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-[var(--text-quaternary)]">
               {serverConversations.length}
             </span>
           )}
@@ -376,7 +379,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
               <ChannelRow key={conversation.id} conversation={conversation} />
             ))
           ) : (
-            <div className="px-2 py-3 text-[10.5px] text-[var(--text-tertiary)]">
+            <div className="px-2 py-3 text-[11.5px] text-[var(--text-tertiary)]">
               {normalizedQuery ? "没有匹配的频道" : "尚未加入其他频道"}
             </div>
           )}
@@ -393,14 +396,14 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
               <ChannelRow key={conversation.id} conversation={conversation} />
             ))
           ) : (
-            <div className="px-2 py-3 text-[10.5px] text-[var(--text-tertiary)]">
+            <div className="px-2 py-3 text-[11.5px] text-[var(--text-tertiary)]">
               {normalizedQuery ? "没有匹配的私信" : "暂无私信"}
             </div>
           )}
         </SidebarSection>
 
         {normalizedQuery && totalVisible === 0 ? (
-          <div className="px-3 py-10 text-center text-[11px] leading-5 text-[var(--text-tertiary)]">
+          <div className="px-3 py-10 text-center text-[12.5px] leading-5 text-[var(--text-tertiary)]">
             没有找到 “{query}”
             <br />
             试试频道名或主题关键词
@@ -409,18 +412,18 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
 
         <button
           type="button"
-          className="mt-3 flex h-7 w-full items-center gap-2 rounded-md px-2 text-[11px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+          className="mt-3 flex h-8 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
           onClick={() => setJoinDialogOpen(true)}
         >
           <Plus className="h-3 w-3" />
           加入频道…
-          <span className="ml-auto font-mono text-[9px] text-[var(--text-quaternary)]">
+          <span className="ml-auto font-mono text-[10.5px] text-[var(--text-quaternary)]">
             /join
           </span>
         </button>
       </div>
 
-      <div className="flex h-[32px] flex-none items-center gap-1.5 border-t border-[var(--border-subtle)] px-2.5 text-[9.5px] text-[var(--text-tertiary)]">
+      <div className="flex h-[34px] flex-none items-center gap-1.5 border-t border-[var(--border-subtle)] px-2.5 text-[10.5px] text-[var(--text-tertiary)]">
         <MessageSquare className="h-3 w-3" />
         <span className="truncate">
           {activeServer?.config.nick ?? "shimeng"}@{activeServer?.config.host ?? "—"}

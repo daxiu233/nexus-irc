@@ -6,7 +6,6 @@ import type {
   ConnectionStatus,
   Member,
   Message,
-  MessagePage,
   ProviderConfig,
   ProviderHealth,
   ServerView,
@@ -19,7 +18,9 @@ interface ChatState {
   providers: ProviderConfig[];
   providerHealth: Record<string, ProviderHealth>;
   messagesByConversation: Record<string, Message[]>;
+  messagesLoaded: Record<string, boolean>;
   membersByConversation: Record<string, Member[]>;
+  hasMoreByConversation: Record<string, boolean>;
   activeServerId: string | null;
   activeConversationId: string | null;
   lastConversationByServer: Record<string, string>;
@@ -27,12 +28,14 @@ interface ChatState {
   initializing: boolean;
   initialized: boolean;
   messagesLoading: boolean;
+  loadingOlder: boolean;
   error: string | null;
   initialize: () => Promise<void>;
   selectConversation: (conversationId: string) => Promise<void>;
   selectServer: (serverId: string) => Promise<void>;
   openDirectMessage: (nick: string) => Promise<void>;
   ensureMessages: (conversationId: string) => Promise<void>;
+  loadOlderMessages: (conversationId: string) => Promise<void>;
   sendMessage: (text: string, kindOverride?: Message["kind"]) => Promise<boolean>;
   joinChannel: (serverId: string, channel: string) => Promise<boolean>;
   connectServer: (serverId: string) => Promise<void>;
@@ -47,6 +50,23 @@ interface ChatState {
   upsertConversation: (conversation: Conversation) => void;
   updateMembers: (conversationId: string, members: Member[]) => void;
   updateProviderHealth: (health: ProviderHealth) => void;
+  addServer: (server: ServerView) => void;
+  updateConversationSettings: (
+    conversationId: string,
+    patch: Partial<
+      Pick<
+        Conversation,
+        | "translationEnabled"
+        | "targetLang"
+        | "displayMode"
+        | "providerId"
+        | "contextEnabled"
+        | "topic"
+      >
+    >,
+  ) => void;
+  upsertProvider: (provider: ProviderConfig) => void;
+  removeProvider: (providerId: string) => void;
   addProvider: (provider: ProviderConfig) => void;
   markServerRead: (serverId: string) => void;
 }
@@ -64,6 +84,7 @@ function unique<T>(items: T[]): T[] {
 }
 
 function makeConversation(serverId: string, name: string): Conversation {
+  const app = useAppStore.getState();
   return {
     id: `${serverId}-${name.replace(/^#/, "").replace(/[^\w-]/g, "-")}-${Date.now()}`,
     serverId,
@@ -76,9 +97,9 @@ function makeConversation(serverId: string, name: string): Conversation {
     sortOrder: 99,
     unreadCount: 0,
     mentionCount: 0,
-    translationEnabled: true,
-    targetLang: "zh-CN",
-    displayMode: "bilingual",
+    translationEnabled: app.defaultTranslationEnabled,
+    targetLang: app.defaultTargetLang,
+    displayMode: app.defaultDisplayMode,
     providerId: "provider-deepl",
     contextEnabled: true,
   };
@@ -114,7 +135,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   providers: [],
   providerHealth: {},
   messagesByConversation: {},
+  messagesLoaded: {},
   membersByConversation: {},
+  hasMoreByConversation: {},
   activeServerId: null,
   activeConversationId: null,
   lastConversationByServer: {},
@@ -122,6 +145,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   initializing: false,
   initialized: false,
   messagesLoading: false,
+  loadingOlder: false,
   error: null,
 
   initialize: async () => {
@@ -225,7 +249,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return;
     }
 
-    set({ activeServerId: serverId });
+    set({ activeServerId: serverId, activeConversationId: null });
   },
 
   openDirectMessage: async (nick) => {
@@ -249,6 +273,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
     const serverId = state.activeServerId ?? state.servers[0]?.config.id;
     if (!serverId) return;
+    const app = useAppStore.getState();
     const dm: Conversation = {
       id: `${serverId}-dm-${nick.toLocaleLowerCase()}-${Date.now()}`,
       serverId,
@@ -262,39 +287,94 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       unreadCount: 0,
       mentionCount: 0,
       translationEnabled: false,
-      targetLang: "zh-CN",
-      displayMode: "bilingual",
+      targetLang: app.defaultTargetLang,
+      displayMode: app.defaultDisplayMode,
       providerId: null,
       contextEnabled: false,
     };
     set((current) => ({
       conversations: [...current.conversations, dm],
       messagesByConversation: { ...current.messagesByConversation, [dm.id]: [] },
+      messagesLoaded: { ...current.messagesLoaded, [dm.id]: true },
       membersByConversation: { ...current.membersByConversation, [dm.id]: [] },
     }));
     await get().selectConversation(dm.id);
   },
 
   ensureMessages: async (conversationId) => {
-    if (get().messagesByConversation[conversationId]) return;
+    if (get().messagesLoaded[conversationId]) return;
     set({ messagesLoading: true });
 
     try {
-      const page: MessagePage = await api.listMessages(conversationId);
-      const members = await api.listMembers(conversationId);
-      set((state) => ({
-        messagesByConversation: {
-          ...state.messagesByConversation,
-          [conversationId]: page.messages,
-        },
-        membersByConversation: {
-          ...state.membersByConversation,
-          [conversationId]: members,
-        },
-        messagesLoading: false,
-      }));
+      const [page, members] = await Promise.all([
+        api.listMessages(conversationId),
+        api.listMembers(conversationId),
+      ]);
+      set((state) => {
+        const existing = state.messagesByConversation[conversationId] ?? [];
+        const known = new Set(existing.map((message) => message.id));
+        const merged = [
+          ...page.messages.filter((message) => !known.has(message.id)),
+          ...existing,
+        ].sort((a, b) => a.timestamp - b.timestamp);
+        return {
+          messagesByConversation: {
+            ...state.messagesByConversation,
+            [conversationId]: merged,
+          },
+          messagesLoaded: {
+            ...state.messagesLoaded,
+            [conversationId]: true,
+          },
+          hasMoreByConversation: {
+            ...state.hasMoreByConversation,
+            [conversationId]: page.hasMore,
+          },
+          membersByConversation: {
+            ...state.membersByConversation,
+            [conversationId]: members,
+          },
+          messagesLoading: false,
+          error: null,
+        };
+      });
     } catch (error) {
       set({ messagesLoading: false, error: errorMessage(error) });
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    }
+  },
+
+  loadOlderMessages: async (conversationId) => {
+    const state = get();
+    if (state.loadingOlder || !state.hasMoreByConversation[conversationId]) return;
+    const existing = state.messagesByConversation[conversationId] ?? [];
+    const oldest = existing[0]?.timestamp;
+    if (!oldest) return;
+
+    set({ loadingOlder: true });
+    try {
+      const page = await api.listMessages(conversationId, {
+        limit: 100,
+        before: oldest,
+      });
+      set((current) => {
+        const currentMessages = current.messagesByConversation[conversationId] ?? [];
+        const known = new Set(currentMessages.map((message) => message.id));
+        const older = page.messages.filter((message) => !known.has(message.id));
+        return {
+          messagesByConversation: {
+            ...current.messagesByConversation,
+            [conversationId]: [...older, ...currentMessages],
+          },
+          hasMoreByConversation: {
+            ...current.hasMoreByConversation,
+            [conversationId]: page.hasMore,
+          },
+          loadingOlder: false,
+        };
+      });
+    } catch (error) {
+      set({ loadingOlder: false });
       useAppStore.getState().pushToast(errorMessage(error), "error");
     }
   },
@@ -361,7 +441,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         timestamp: Date.now(),
         serverMsgid: null,
         isOwn: true,
-        isHistory: false,
+        isHistory: true,
         translation: null,
       };
       set((state) => ({
@@ -671,6 +751,90 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }));
   },
 
+  addServer: (server) => {
+    set((state) => ({
+      servers: state.servers.some((entry) => entry.config.id === server.config.id)
+        ? state.servers.map((entry) =>
+            entry.config.id === server.config.id ? server : entry,
+          )
+        : [...state.servers, server],
+      activeServerId: state.activeServerId ?? server.config.id,
+    }));
+  },
+
+  updateConversationSettings: (conversationId, patch) => {
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    const next: Conversation = { ...conversation, ...patch };
+    set((state) => ({
+      conversations: state.conversations.map((entry) =>
+        entry.id === conversationId ? next : entry,
+      ),
+    }));
+
+    const translationChanged =
+      "translationEnabled" in patch ||
+      "targetLang" in patch ||
+      "displayMode" in patch ||
+      "providerId" in patch ||
+      "contextEnabled" in patch;
+    if (!translationChanged) return;
+
+    void api
+      .setConversationTranslation({
+        conversationId,
+        enabled: next.translationEnabled,
+        targetLang: next.targetLang,
+        displayMode: next.displayMode,
+        providerId: next.providerId,
+        contextEnabled: next.contextEnabled,
+      })
+      .catch((error: unknown) => {
+        useAppStore.getState().pushToast(errorMessage(error), "error");
+      });
+  },
+
+  upsertProvider: (provider) => {
+    set((state) => {
+      const exists = state.providers.some((entry) => entry.id === provider.id);
+      const providers = exists
+        ? state.providers.map((entry) => (entry.id === provider.id ? provider : entry))
+        : [...state.providers, provider];
+      const normalized = providers.map((entry) => ({
+        ...entry,
+        isDefault: provider.isDefault ? entry.id === provider.id : entry.isDefault,
+        isFallback: provider.isFallback ? entry.id === provider.id : entry.isFallback,
+      }));
+      if (!normalized.some((entry) => entry.isDefault) && normalized.length > 0) {
+        const preferred = Math.max(
+          0,
+          normalized.findIndex((entry) => entry.enabled),
+        );
+        normalized[preferred] = { ...normalized[preferred], isDefault: true };
+      }
+      return { providers: normalized };
+    });
+  },
+
+  removeProvider: (providerId) => {
+    set((state) => {
+      const remaining = state.providers.filter((entry) => entry.id !== providerId);
+      const removedDefault = state.providers.find(
+        (entry) => entry.id === providerId && entry.isDefault,
+      );
+      const providers =
+        removedDefault && remaining.length > 0
+          ? remaining.map((entry, index) => ({
+              ...entry,
+              isDefault: index === 0,
+            }))
+          : remaining;
+      const providerHealth = { ...state.providerHealth };
+      delete providerHealth[providerId];
+      return { providers, providerHealth };
+    });
+  },
+
   addProvider: (provider) => {
     set((state) => ({
       providers: [
@@ -685,22 +849,26 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   markServerRead: (serverId) => {
-    const state = get();
-    const conversations = state.conversations.filter(
-      (conversation) => conversation.serverId === serverId,
-    );
-    const unread = conversations.reduce((sum, entry) => sum + entry.unreadCount, 0);
-    const mentions = conversations.reduce((sum, entry) => sum + entry.mentionCount, 0);
-    set({
-      servers: state.servers.map((server) =>
-        server.config.id === serverId
-          ? {
-              ...server,
-              unreadCount: Math.max(0, server.unreadCount - unread),
-              mentionCount: Math.max(0, server.mentionCount - mentions),
-            }
-          : server,
-      ),
+    set((state) => {
+      const conversations = state.conversations.filter(
+        (conversation) => conversation.serverId === serverId,
+      );
+      const unread = conversations.reduce((sum, entry) => sum + entry.unreadCount, 0);
+      const mentions = conversations.reduce(
+        (sum, entry) => sum + entry.mentionCount,
+        0,
+      );
+      return {
+        servers: state.servers.map((server) =>
+          server.config.id === serverId
+            ? {
+                ...server,
+                unreadCount: unread,
+                mentionCount: mentions,
+              }
+            : server,
+        ),
+      };
     });
   },
 }));

@@ -1,14 +1,12 @@
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    now_ms, AuthMethod, Conversation, ConversationKind, DisplayMode, Member, Message, MessageKind,
+    AuthMethod, Conversation, ConversationKind, DisplayMode, Member, Message, MessageKind,
     MessagePage, Preferences, ProviderCapabilities, ProviderConfig, ProviderKind, SearchHit,
-    ServerConfig, TranslationStatus, TranslationView,
+    ServerConfig, TranslationStatus, TranslationView, now_ms,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
-};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 use std::path::Path;
 use std::sync::Arc;
@@ -78,7 +76,10 @@ pub struct MessageCursor {
 
 impl Storage {
     pub async fn connect(path: &Path) -> AppResult<Self> {
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             tokio::fs::create_dir_all(parent).await?;
         }
 
@@ -474,10 +475,7 @@ impl Storage {
         row.as_ref().map(row_to_conversation).transpose()
     }
 
-    pub async fn save_conversation(
-        &self,
-        conversation: &Conversation,
-    ) -> AppResult<Conversation> {
+    pub async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation> {
         if conversation.id.trim().is_empty() {
             return Err(AppError::invalid("conversation id is required"));
         }
@@ -688,7 +686,10 @@ impl Storage {
         } else if let Some(before) = before {
             query = query.bind(before);
         }
-        let rows = query.bind(i64::from(limit) + 1).fetch_all(&self.pool).await?;
+        let rows = query
+            .bind(i64::from(limit) + 1)
+            .fetch_all(&self.pool)
+            .await?;
 
         let has_more = rows.len() > limit as usize;
         let messages = rows
@@ -740,11 +741,7 @@ impl Storage {
         self.search_messages_like(query, limit).await
     }
 
-    async fn search_messages_like(
-        &self,
-        query: &str,
-        limit: u32,
-    ) -> AppResult<Vec<SearchHit>> {
+    async fn search_messages_like(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
         let sql = format!(
             r#"
             SELECT {MESSAGE_COLUMNS}, c.name AS conversation_name, s.name AS server_name
@@ -1601,12 +1598,11 @@ mod tests {
     #[tokio::test]
     async fn migrations_create_schema_and_preferences_defaults() {
         let (_directory, storage) = test_storage().await;
-        let tables: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-        )
-        .fetch_all(storage.pool())
-        .await
-        .expect("tables");
+        let tables: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+                .fetch_all(storage.pool())
+                .await
+                .expect("tables");
         for expected in [
             "proxy_configs",
             "translation_providers",
@@ -1685,7 +1681,10 @@ mod tests {
 
         let mut provider = sample_provider("provider-1");
         provider.has_secret = true;
-        let saved = storage.save_provider(&provider).await.expect("save provider");
+        let saved = storage
+            .save_provider(&provider)
+            .await
+            .expect("save provider");
         assert!(saved.has_secret);
         assert_eq!(
             storage
@@ -1701,7 +1700,10 @@ mod tests {
         let mut updated = saved.clone();
         updated.has_secret = false;
         updated.name = "Updated provider".to_string();
-        let updated = storage.save_provider(&updated).await.expect("update provider");
+        let updated = storage
+            .save_provider(&updated)
+            .await
+            .expect("update provider");
         assert!(updated.has_secret);
         storage
             .set_provider_secret_ref("provider-1", None)
@@ -1749,7 +1751,13 @@ mod tests {
         assert!(page.has_more);
         assert_eq!(page.messages[0].id, "message-3");
         assert_eq!(page.messages[1].id, "message-2");
-        assert!(page.messages[0].raw_line.as_deref().unwrap().contains("@msgid=abc"));
+        assert!(
+            page.messages[0]
+                .raw_line
+                .as_deref()
+                .unwrap()
+                .contains("@msgid=abc")
+        );
 
         let tags_json: String =
             sqlx::query_scalar("SELECT tags_json FROM messages WHERE id = 'message-1'")
@@ -1778,7 +1786,10 @@ mod tests {
 
         let english = storage.search_messages("hello", 10).await.expect("search");
         assert_eq!(english.len(), 2);
-        let chinese = storage.search_messages("世界", 10).await.expect("search zh");
+        let chinese = storage
+            .search_messages("世界", 10)
+            .await
+            .expect("search zh");
         assert_eq!(chinese.len(), 1);
         assert_eq!(chinese[0].message.id, "message-2");
         assert_eq!(chinese[0].conversation_name, "#rust");
@@ -1841,11 +1852,13 @@ mod tests {
             .execute(storage.pool())
             .await
             .expect("expire");
-        assert!(storage
-            .get_cached_translation("cache-key")
-            .await
-            .expect("cache get")
-            .is_none());
+        assert!(
+            storage
+                .get_cached_translation("cache-key")
+                .await
+                .expect("cache get")
+                .is_none()
+        );
 
         storage
             .record_provider_usage("provider-1", 10, 1, 0)

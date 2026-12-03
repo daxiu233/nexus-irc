@@ -116,8 +116,7 @@ impl Isupport {
                 self.targmax = value.map(str::to_string);
             }
             _ => {
-                self.extra
-                    .insert(key, value.map(str::to_string));
+                self.extra.insert(key, value.map(str::to_string));
             }
         }
     }
@@ -335,7 +334,7 @@ mod tests {
         let mut isupport = Isupport::default();
         isupport.apply_token("PREFIX=(ov)@+");
         let member = MemberList::parse_names_token("@+Alice!user@host", &isupport).unwrap();
-        assert_eq!(member.nick, "alice");
+        assert_eq!(member.nick, "Alice");
         assert_eq!(member.prefix, "@+");
         assert_eq!(member.nick_key, "alice");
     }

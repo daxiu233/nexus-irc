@@ -66,16 +66,16 @@
   --radius-xl: 15px;
   --radius-pill: 999px;
 
-  --titlebar-height: 46px;
-  --network-rail-width: 64px;
-  --message-padding-y: 6px;
-  --message-font-size: 13.5px;
-  --message-line-height: 1.5;
+  --titlebar-height: 48px;
+  --network-rail-width: 68px;
+  --message-padding-y: 7px;
+  --message-font-size: 15px;
+  --message-line-height: 1.55;
 
-  --control-height: 28px;
-  --sidebar-row-height: 30px;
-  --composer-font-size: 13.5px;
-  --composer-line-height: 1.5;
+  --control-height: 30px;
+  --sidebar-row-height: 34px;
+  --composer-font-size: 15px;
+  --composer-line-height: 1.55;
 }
 
 [data-theme="dark"] {
@@ -137,8 +137,8 @@
 }
 
 [data-density="compact"] {
-  --message-padding-y: 2px;
-  --message-font-size: 13px;
-  --sidebar-row-height: 27px;
-  --composer-font-size: 13px;
+  --message-padding-y: 4px;
+  --message-font-size: 14px;
+  --sidebar-row-height: 30px;
+  --composer-font-size: 14px;
 }

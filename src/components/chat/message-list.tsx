@@ -1,0 +1,230 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { ArrowDown, Loader2, MessageSquareDashed, SearchX } from "lucide-react";
+import { DateSeparator } from "@/components/chat/date-separator";
+import { MessageItem } from "@/components/chat/message-item";
+import { SystemMessage } from "@/components/chat/system-message";
+import { buildMessageItems, isSystemMessage, messageMatchesQuery } from "@/lib/message-grouping";
+import { useChatStore } from "@/stores/chat-store";
+import type { Conversation, Message } from "@/types/ipc";
+
+interface MessageListProps {
+  conversation: Conversation;
+  messages: Message[];
+  ownNick: string;
+  searchQuery: string;
+  showSystemMessages: boolean;
+  onQuote: (message: Message) => void;
+}
+
+export function MessageList({
+  conversation,
+  messages,
+  ownNick,
+  searchQuery,
+  showSystemMessages,
+  onQuote,
+}: MessageListProps) {
+  const parentRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const previousConversation = useRef(conversation.id);
+  const [showJump, setShowJump] = useState(false);
+
+  const hasMore = useChatStore(
+    (state) => state.hasMoreByConversation[conversation.id] ?? false,
+  );
+  const loadingOlder = useChatStore((state) => state.loadingOlder);
+  const loadOlderMessages = useChatStore((state) => state.loadOlderMessages);
+
+  const visibleMessages = useMemo(() => {
+    let list = messages;
+    if (!showSystemMessages) list = list.filter((message) => !isSystemMessage(message));
+    if (searchQuery.trim()) {
+      list = list.filter((message) => messageMatchesQuery(message, searchQuery));
+    }
+    return list;
+  }, [messages, searchQuery, showSystemMessages]);
+
+  const items = useMemo(
+    () => buildMessageItems(visibleMessages, { collapseSystem: true }),
+    [visibleMessages],
+  );
+
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: (index) => {
+      const item = items[index];
+      if (!item) return 54;
+      if (item.type === "date") return 40;
+      if (item.type === "system") return 30;
+      if (item.message.translation && conversation.displayMode === "bilingual") {
+        return 92;
+      }
+      return item.grouped ? 34 : 58;
+    },
+    overscan: 10,
+    getItemKey: (index) => items[index]?.key ?? index,
+  });
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const element = parentRef.current;
+    if (!element) return;
+    element.scrollTo({
+      top: element.scrollHeight,
+      behavior: smooth ? "smooth" : "auto",
+    });
+    stickToBottom.current = true;
+    setShowJump(false);
+  }, []);
+
+  useEffect(() => {
+    const conversationChanged = previousConversation.current !== conversation.id;
+    previousConversation.current = conversation.id;
+    if (conversationChanged) stickToBottom.current = true;
+
+    const frame = window.requestAnimationFrame(() => {
+      if (stickToBottom.current || conversationChanged) scrollToBottom();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [conversation.id, items.length, scrollToBottom]);
+
+  useEffect(() => {
+    const element = parentRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (!stickToBottom.current) return;
+      window.requestAnimationFrame(() => scrollToBottom());
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
+
+  useEffect(() => {
+    if (!searchQuery.trim() || items.length === 0) return;
+    const frame = window.requestAnimationFrame(() => {
+      virtualizer.scrollToIndex(0, { align: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [items.length, searchQuery]);
+
+  const handleScroll = () => {
+    const element = parentRef.current;
+    if (!element) return;
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+    stickToBottom.current = distance < 90;
+    setShowJump(distance > 220);
+  };
+
+  return (
+    <div className="relative min-h-0 flex-1">
+      <div
+        ref={parentRef}
+        className="scroll-thin absolute inset-0 overflow-y-auto overscroll-contain"
+        onScroll={handleScroll}
+        role="log"
+        aria-label={`${conversation.name} 的消息`}
+        aria-live="polite"
+      >
+        {hasMore ? (
+          <div className="sticky top-0 z-10 flex justify-center py-2">
+            <button
+              type="button"
+              className="ui-text-button h-6 bg-[var(--bg-elevated)] px-2.5 text-[10.5px] shadow-sm"
+              disabled={loadingOlder}
+              onClick={() => void loadOlderMessages(conversation.id)}
+            >
+              {loadingOlder ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : null}
+              {loadingOlder ? "正在加载…" : "加载更早消息"}
+            </button>
+          </div>
+        ) : null}
+
+        <div
+          style={{
+            height: `${virtualizer.getTotalSize()}px`,
+            position: "relative",
+            width: "100%",
+          }}
+        >
+          {virtualizer.getVirtualItems().map((virtualItem) => {
+            const item = items[virtualItem.index];
+            if (!item) return null;
+
+            return (
+              <div
+                key={item.key}
+                ref={virtualizer.measureElement}
+                data-index={virtualItem.index}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: "100%",
+                  transform: `translateY(${virtualItem.start}px)`,
+                }}
+              >
+                {item.type === "date" ? (
+                  <DateSeparator label={item.label} timestamp={item.timestamp} />
+                ) : item.type === "system" ? (
+                  <SystemMessage messages={item.messages} />
+                ) : (
+                  <MessageItem
+                    message={item.message}
+                    conversation={conversation}
+                    grouped={item.grouped}
+                    ownNick={ownNick}
+                    onQuote={onQuote}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {items.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-8 py-16 text-center">
+            {searchQuery.trim() ? (
+              <>
+                <SearchX className="h-7 w-7 text-[var(--text-quaternary)]" strokeWidth={1.4} />
+                <div className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                  没有匹配 “{searchQuery}” 的消息
+                </div>
+                <div className="text-[11px] text-[var(--text-tertiary)]">
+                  尝试更短的关键词，或按 Esc 关闭搜索
+                </div>
+              </>
+            ) : (
+              <>
+                <MessageSquareDashed
+                  className="h-7 w-7 text-[var(--text-quaternary)]"
+                  strokeWidth={1.4}
+                />
+                <div className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                  这里还没有消息
+                </div>
+                <div className="text-[11px] text-[var(--text-tertiary)]">
+                  在下方输入内容，开始对话
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      {showJump ? (
+        <button
+          type="button"
+          className="absolute bottom-4 right-5 z-20 flex h-7 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-[10.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:text-[var(--text-primary)]"
+          onClick={() => scrollToBottom(true)}
+          aria-label="跳到最新消息"
+        >
+          <ArrowDown className="h-3 w-3" />
+          最新消息
+        </button>
+      ) : null}
+    </div>
+  );
+}

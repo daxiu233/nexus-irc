@@ -1,0 +1,523 @@
+use crate::error::{AppError, AppResult};
+use crate::events::EventBus;
+use crate::irc::session::SessionHandle;
+use crate::irc::status::StatusSink;
+use crate::models::{ConnectionState, ConnectionStatus, ServerConfig};
+use crate::security::SecretStore;
+use crate::storage::SharedStorage;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+#[allow(dead_code)]
+pub type SharedIrc = Arc<IrcManager>;
+
+pub struct IrcManager {
+    storage: SharedStorage,
+    credentials: Arc<dyn SecretStore>,
+    events: EventBus,
+    sessions: Mutex<HashMap<String, Arc<SessionHandle>>>,
+}
+
+impl IrcManager {
+    pub fn new(
+        storage: SharedStorage,
+        credentials: Arc<dyn SecretStore>,
+        events: EventBus,
+    ) -> Self {
+        Self {
+            storage,
+            credentials,
+            events,
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub async fn connect(&self, mut config: ServerConfig) -> AppResult<()> {
+        normalize_config(&mut config)?;
+
+        if self.storage.get_server(&config.id).await?.is_none() {
+            self.storage.save_server(&config).await?;
+        }
+
+        let existing = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&config.id)
+            .cloned();
+        if let Some(existing) = existing {
+            if matches!(
+                existing.snapshot().state,
+                ConnectionState::Connecting
+                    | ConnectionState::Authenticating
+                    | ConnectionState::Connected
+                    | ConnectionState::Reconnecting
+            ) {
+                return Ok(());
+            }
+            existing.stop().await;
+            self.sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&config.id);
+        }
+
+        let status = StatusSink::new(config.id.clone(), self.events.clone());
+        let handle = SessionHandle::spawn(
+            config.clone(),
+            Arc::clone(&self.storage),
+            Arc::clone(&self.credentials),
+            self.events.clone(),
+            Arc::clone(&status),
+        );
+
+        let duplicate = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if sessions.contains_key(&config.id) {
+                Some(handle)
+            } else {
+                sessions.insert(config.id, handle);
+                None
+            }
+        };
+        if let Some(handle) = duplicate {
+            handle.stop().await;
+            return Ok(());
+        }
+        status.set(ConnectionState::Connecting, None);
+        Ok(())
+    }
+
+    pub async fn disconnect(&self, server_id: &str) -> AppResult<()> {
+        let handle = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(server_id);
+        if let Some(handle) = handle {
+            handle.stop().await;
+        }
+        Ok(())
+    }
+
+    pub async fn send_message(&self, server_id: &str, target: &str, text: &str) -> AppResult<()> {
+        if target.trim().is_empty() {
+            return Err(AppError::invalid("message target is required"));
+        }
+        if text.is_empty() {
+            return Err(AppError::invalid("message text is required"));
+        }
+        self.handle(server_id)?.send_message(target, text).await
+    }
+
+    pub async fn send_raw(&self, server_id: &str, line: &str) -> AppResult<()> {
+        if line.trim().is_empty() {
+            return Err(AppError::invalid("raw IRC line is required"));
+        }
+        self.handle(server_id)?.send_raw(line).await
+    }
+
+    pub async fn join(&self, server_id: &str, channel: &str) -> AppResult<()> {
+        if channel.trim().is_empty() {
+            return Err(AppError::invalid("channel is required"));
+        }
+        self.handle(server_id)?.join(channel).await
+    }
+
+    pub async fn part(&self, server_id: &str, channel: &str) -> AppResult<()> {
+        if channel.trim().is_empty() {
+            return Err(AppError::invalid("channel is required"));
+        }
+        self.handle(server_id)?.part(channel).await
+    }
+
+    pub fn statuses(&self) -> Vec<ConnectionStatus> {
+        let mut statuses = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .map(|session| session.snapshot())
+            .collect::<Vec<_>>();
+        statuses.sort_by(|left, right| left.server_id.cmp(&right.server_id));
+        statuses
+    }
+
+    fn handle(&self, server_id: &str) -> AppResult<Arc<SessionHandle>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(server_id)
+            .cloned()
+            .ok_or_else(|| AppError::not_found(format!("IRC server {server_id} is not connected")))
+    }
+}
+
+fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
+    if config.id.trim().is_empty() {
+        return Err(AppError::invalid("server id is required"));
+    }
+    if config.host.trim().is_empty() {
+        return Err(AppError::invalid("server host is required"));
+    }
+    if config
+        .host
+        .chars()
+        .any(|character| character.is_whitespace() || matches!(character, '\r' | '\n' | '\0'))
+    {
+        return Err(AppError::invalid(
+            "server host contains an invalid character",
+        ));
+    }
+    if config.port == 0 {
+        return Err(AppError::invalid("server port must be greater than zero"));
+    }
+    if config.nick.trim().is_empty() {
+        return Err(AppError::invalid("nickname is required"));
+    }
+
+    validate_token("nickname", &config.nick)?;
+    for alt_nick in &config.alt_nicks {
+        if !alt_nick.trim().is_empty() {
+            validate_token("alternate nickname", alt_nick)?;
+        }
+    }
+
+    if config.username.trim().is_empty() {
+        config.username = config.nick.clone();
+    }
+    validate_token("username", &config.username)?;
+    if config.realname.trim().is_empty() {
+        config.realname = config.nick.clone();
+    }
+    if config.realname.contains(['\r', '\n', '\0']) {
+        return Err(AppError::invalid("real name contains an invalid character"));
+    }
+
+    Ok(())
+}
+
+fn validate_token(label: &str, value: &str) -> AppResult<()> {
+    if value
+        .chars()
+        .any(|character| character.is_whitespace() || matches!(character, '\r' | '\n' | '\0'))
+    {
+        return Err(AppError::invalid(format!(
+            "{label} contains whitespace or a control character"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::AppEvent;
+    use crate::models::{
+        AuthMethod, ConnectionState, Message as ChatMessage, MessageKind, ServerConfig,
+    };
+    use crate::security::MemorySecretStore;
+    use crate::storage::Storage;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+    use tokio::net::TcpListener;
+    use tokio::sync::{broadcast, mpsc};
+    use tokio::time::timeout;
+
+    fn test_config(port: u16) -> ServerConfig {
+        ServerConfig {
+            id: "test-server".to_string(),
+            name: "Mock IRC".to_string(),
+            host: "127.0.0.1".to_string(),
+            port,
+            tls: false,
+            tls_server_name: None,
+            nick: "tester".to_string(),
+            alt_nicks: vec!["tester_".to_string(), "tester__".to_string()],
+            username: "tester".to_string(),
+            realname: "Nexus Tester".to_string(),
+            auth_method: AuthMethod::None,
+            sasl_account: None,
+            sasl_mechanism: None,
+            has_nick_password: false,
+            has_server_password: false,
+            auto_connect: true,
+            client_cert_path: None,
+            proxy_id: None,
+        }
+    }
+
+    async fn start_mock_server() -> (
+        u16,
+        mpsc::UnboundedReceiver<String>,
+        mpsc::UnboundedSender<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind mock IRC listener");
+        let port = listener.local_addr().expect("mock address").port();
+        let (line_tx, line_rx) = mpsc::unbounded_channel();
+        let (inject_tx, inject_rx) = mpsc::unbounded_channel::<String>();
+        let task_inject: mpsc::UnboundedSender<String> = inject_tx.clone();
+
+        let task = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (read_half, write_half) = stream.into_split();
+            let writer = tokio::spawn(async move {
+                let mut inject_rx = inject_rx;
+                let mut writer = BufWriter::new(write_half);
+                while let Some(line) = inject_rx.recv().await {
+                    if writer.write_all(line.as_bytes()).await.is_err()
+                        || writer.write_all(b"\r\n").await.is_err()
+                        || writer.flush().await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+
+            let mut lines = BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = line_tx.send(line.clone());
+                let upper = line.to_ascii_uppercase();
+                if upper.starts_with("CAP LS") {
+                    let _ =
+                        task_inject.send(":mock CAP * LS * :multi-prefix server-time".to_string());
+                    let _ =
+                        task_inject.send(":mock CAP * LS :message-tags echo-message".to_string());
+                } else if upper.starts_with("CAP REQ") {
+                    let capabilities = line
+                        .split_once(':')
+                        .map(|(_, value)| value)
+                        .unwrap_or_default();
+                    let _ = task_inject.send(format!(":mock CAP * ACK :{capabilities}"));
+                } else if upper.starts_with("CAP END") {
+                    let _ = task_inject.send(":mock 001 tester :Welcome".to_string());
+                    let _ = task_inject.send(
+                        ":mock 005 tester PREFIX=(ov)@+ CHANTYPES=# CASEMAPPING=ascii NETWORK=MockNet :are supported by this server"
+                            .to_string(),
+                    );
+                } else if upper.starts_with("PING ") {
+                    let token = line
+                        .split_once(' ')
+                        .map(|(_, value)| value)
+                        .unwrap_or_default()
+                        .trim_start_matches(':');
+                    let _ = task_inject.send(format!("PONG :{token}"));
+                }
+            }
+            writer.abort();
+        });
+
+        (port, line_rx, inject_tx, task)
+    }
+
+    async fn recv_until(
+        receiver: &mut mpsc::UnboundedReceiver<String>,
+        needle: &str,
+        duration: Duration,
+    ) -> String {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Some(line) if line.contains(needle) => return line,
+                    Some(_) => {}
+                    None => panic!("mock IRC connection closed while waiting for {needle}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {needle}"))
+    }
+
+    async fn wait_for_status(
+        receiver: &mut broadcast::Receiver<AppEvent>,
+        expected: ConnectionState,
+        duration: Duration,
+    ) -> bool {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AppEvent::ServerStatus { status }) if status.state == expected => {
+                        return true;
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn wait_for_message(
+        receiver: &mut broadcast::Receiver<AppEvent>,
+        content: &str,
+        duration: Duration,
+    ) -> Option<ChatMessage> {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AppEvent::MessageCreated { message }) if message.content == content => {
+                        return message;
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => {
+                        panic!("event bus closed while waiting for message")
+                    }
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
+    async fn message_count(storage: &Storage, conversation_id: &str, content: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND content = ?",
+        )
+        .bind(conversation_id)
+        .bind(content)
+        .fetch_one(storage.pool())
+        .await
+        .expect("count messages")
+    }
+
+    async fn wait_for_server_msgid(
+        storage: &Storage,
+        conversation_id: &str,
+        content: &str,
+        duration: Duration,
+    ) -> Option<String> {
+        timeout(duration, async {
+            loop {
+                let msgid: Option<String> = sqlx::query_scalar(
+                    "SELECT server_msgid FROM messages
+                     WHERE conversation_id = ? AND content = ? AND server_msgid IS NOT NULL
+                     LIMIT 1",
+                )
+                .bind(conversation_id)
+                .bind(content)
+                .fetch_optional(storage.pool())
+                .await
+                .expect("read server msgid");
+                if let Some(msgid) = msgid {
+                    return msgid;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .ok()
+    }
+
+    #[tokio::test]
+    async fn registers_and_exchanges_privmsg_with_local_mock_server() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (port, mut client_lines, inject, mock_task) = start_mock_server().await;
+        let config = test_config(port);
+        storage.save_server(&config).await.expect("save server");
+
+        let storage = Arc::new(storage);
+        let events = EventBus::new(256);
+        let mut event_rx = events.subscribe();
+        let manager = IrcManager::new(
+            Arc::clone(&storage),
+            Arc::new(MemorySecretStore::new()),
+            events,
+        );
+
+        manager.connect(config).await.expect("connect");
+
+        let cap_request = recv_until(&mut client_lines, "CAP REQ", Duration::from_secs(5)).await;
+        assert!(cap_request.contains("echo-message"), "{cap_request}");
+        recv_until(&mut client_lines, "CAP END", Duration::from_secs(5)).await;
+        assert!(
+            wait_for_status(
+                &mut event_rx,
+                ConnectionState::Connected,
+                Duration::from_secs(5)
+            )
+            .await
+        );
+
+        inject
+            .send("PING :mock-token".to_string())
+            .expect("inject ping");
+        recv_until(
+            &mut client_lines,
+            "PONG :mock-token",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        inject
+            .send(
+                "@time=2026-12-04T10:11:12.345Z;msgid=in-1;account=alice \
+                 :alice!a@example.test PRIVMSG #test :hello"
+                    .to_string(),
+            )
+            .expect("inject privmsg");
+        let inbound = wait_for_message(&mut event_rx, "hello", Duration::from_secs(5))
+            .await
+            .expect("inbound message");
+        assert_eq!(inbound.sender.as_deref(), Some("alice"));
+        assert_eq!(inbound.kind, MessageKind::Privmsg);
+        assert!(!inbound.is_own);
+        assert_eq!(inbound.timestamp, 1_796_379_072_345);
+        let conversation_id = inbound.conversation_id.expect("conversation");
+
+        manager
+            .send_message("test-server", "#test", "hi")
+            .await
+            .expect("send message");
+        let local = wait_for_message(&mut event_rx, "hi", Duration::from_secs(5))
+            .await
+            .expect("local echo");
+        assert!(local.is_own);
+        recv_until(
+            &mut client_lines,
+            "PRIVMSG #test :hi",
+            Duration::from_secs(5),
+        )
+        .await;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if message_count(&storage, &conversation_id, "hi").await == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("local message persisted");
+
+        inject
+            .send("@msgid=echo-1;account=tester :tester!u@h PRIVMSG #test :hi".to_string())
+            .expect("inject echo");
+        let msgid = wait_for_server_msgid(&storage, &conversation_id, "hi", Duration::from_secs(5))
+            .await
+            .expect("echo msgid persisted");
+        assert_eq!(msgid, "echo-1");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            message_count(&storage, &conversation_id, "hi").await,
+            1,
+            "echo-message must dedupe the local message"
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+}

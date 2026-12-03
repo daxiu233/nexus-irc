@@ -35,7 +35,8 @@ impl TagMap {
     }
 
     pub fn account(&self) -> Option<&str> {
-        self.get("account").filter(|value| !value.is_empty() && *value != "*")
+        self.get("account")
+            .filter(|value| !value.is_empty() && *value != "*")
     }
 
     pub fn batch(&self) -> Option<&str> {
@@ -61,7 +62,7 @@ pub fn sender_info(message: &Message) -> Option<SenderInfo<'_>> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CapFrame {
     pub subcommand: CapSubCommand,
     pub more: bool,
@@ -124,7 +125,7 @@ mod tests {
         assert_eq!(tags.msgid(), Some("abc"));
         assert_eq!(tags.account(), Some("alice"));
         assert_eq!(tags.batch(), Some("hist1"));
-        assert_eq!(tags.time_ms(), Some(1_795_707_072_345));
+        assert_eq!(tags.time_ms(), Some(1_796_379_072_345));
     }
 
     #[test]

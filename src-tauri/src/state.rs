@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::events::{spawn_bridge, AppEvent, EventBus};
+use crate::events::{AppEvent, EventBus, spawn_bridge};
 use crate::irc::IrcManager;
 use crate::security::{KeychainStore, SecretStore};
 use crate::storage::Storage;
@@ -18,6 +18,8 @@ pub struct AppState {
 
 impl AppState {
     pub async fn initialize(app: &tauri::AppHandle) -> AppResult<Self> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
         let app_dir = app
             .path()
             .app_data_dir()
@@ -39,6 +41,19 @@ impl AppState {
             Arc::clone(&credentials),
             events.clone(),
         ));
+        for server in storage
+            .list_servers()
+            .await?
+            .into_iter()
+            .filter(|server| server.auto_connect)
+        {
+            let irc = Arc::clone(&irc);
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = irc.connect(server).await {
+                    tracing::warn!(%error, "auto-connect on startup failed");
+                }
+            });
+        }
         let translation = Arc::new(TranslationService::new(
             Arc::clone(&storage),
             Arc::clone(&credentials),

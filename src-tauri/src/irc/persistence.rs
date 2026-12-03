@@ -6,8 +6,8 @@ use async_trait::async_trait;
 #[async_trait]
 pub trait SessionPersistence: Send + Sync {
     async fn load_conversations(&self, server_id: &str) -> AppResult<Vec<Conversation>>;
-    async fn save_conversation(&self, conversation: &Conversation)
-    -> AppResult<Conversation>;
+    async fn load_members(&self, conversation_id: &str) -> AppResult<Vec<Member>>;
+    async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation>;
     async fn insert_message(&self, message: &Message) -> AppResult<()>;
     async fn replace_members(&self, conversation_id: &str, members: &[Member]) -> AppResult<()>;
 }
@@ -32,10 +32,11 @@ impl SessionPersistence for StoragePersistence {
             .collect())
     }
 
-    async fn save_conversation(
-        &self,
-        conversation: &Conversation,
-    ) -> AppResult<Conversation> {
+    async fn load_members(&self, conversation_id: &str) -> AppResult<Vec<Member>> {
+        self.storage.list_members(conversation_id).await
+    }
+
+    async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation> {
         self.storage.save_conversation(conversation).await
     }
 
@@ -43,13 +44,7 @@ impl SessionPersistence for StoragePersistence {
         self.storage.insert_message(message).await
     }
 
-    async fn replace_members(
-        &self,
-        conversation_id: &str,
-        members: &[Member],
-    ) -> AppResult<()> {
-        self.storage
-            .replace_members(conversation_id, members)
-            .await
+    async fn replace_members(&self, conversation_id: &str, members: &[Member]) -> AppResult<()> {
+        self.storage.replace_members(conversation_id, members).await
     }
 }

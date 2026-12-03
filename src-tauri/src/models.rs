@@ -370,8 +370,8 @@ impl Default for Preferences {
             onboarding_completed: false,
             last_server_id: None,
             last_conversation_id: None,
-            channel_width: 240,
-            member_width: 220,
+            channel_width: 264,
+            member_width: 244,
             notifications_enabled: true,
         }
     }
