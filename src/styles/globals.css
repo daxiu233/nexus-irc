@@ -1389,3 +1389,10 @@
   color: var(--nick-dark);
   background-color: color-mix(in srgb, var(--nick-dark) 22%, transparent);
 }
+
+/* Single-line channel topic; overrides IrcText's pre-wrap. */
+.topic-collapsed {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap !important;
+}
