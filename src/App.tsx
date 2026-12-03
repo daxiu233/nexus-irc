@@ -12,6 +12,7 @@ import { SettingsPanel } from "@/components/settings/settings-panel";
 import { ToastViewport } from "@/components/ui/toast-viewport";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppearance } from "@/hooks/use-appearance";
+import { useDockBadge } from "@/hooks/use-dock-badge";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import { subscribeToBackendEvents } from "@/services/events";
 import { useAppStore } from "@/stores/app-store";
@@ -28,6 +29,7 @@ export default function App() {
   const setMemberWidth = useAppStore((state) => state.setMemberWidth);
 
   useAppearance();
+  useDockBadge();
   useGlobalShortcuts();
 
   useEffect(() => {

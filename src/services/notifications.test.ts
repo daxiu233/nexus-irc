@@ -44,15 +44,15 @@ const message: Message = {
 
 describe("shouldNotify", () => {
   it("notifies for mentions when the channel is not focused", () => {
-    expect(shouldNotify(message, conversation, server, "c2", false, true)).toBe(true);
+    expect(shouldNotify(message, conversation, server, "c2", false, true, true, true)).toBe(true);
   });
 
   it("does not notify for the active focused channel", () => {
-    expect(shouldNotify(message, conversation, server, "c1", true, true)).toBe(false);
+    expect(shouldNotify(message, conversation, server, "c1", true, true, true, true)).toBe(false);
   });
 
   it("does not notify when notifications are disabled or the message is own", () => {
-    expect(shouldNotify(message, conversation, server, "c2", false, false)).toBe(false);
+    expect(shouldNotify(message, conversation, server, "c2", false, false, true, true)).toBe(false);
     expect(
       shouldNotify(
         { ...message, isOwn: true },
@@ -60,6 +60,8 @@ describe("shouldNotify", () => {
         server,
         "c2",
         false,
+        true,
+        true,
         true,
       ),
     ).toBe(false);

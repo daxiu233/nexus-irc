@@ -17,6 +17,8 @@ export function shouldNotify(
   activeConversationId: string | null,
   windowFocused: boolean,
   notificationsEnabled: boolean,
+  notifyMentions: boolean,
+  notifyDirectMessages: boolean,
 ): boolean {
   if (!notificationsEnabled || !conversation || !server || message.isOwn) return false;
   if (!message.conversationId) return false;
@@ -27,7 +29,10 @@ export function shouldNotify(
     ownNick.length > 0 &&
     message.content.toLocaleLowerCase().includes(ownNick);
 
-  return conversation.kind === "dm" || mentioned;
+  if (conversation.kind === "dm") {
+    return notificationsEnabled && notifyDirectMessages;
+  }
+  return notificationsEnabled && notifyMentions && mentioned;
 }
 
 async function ensurePermission(): Promise<boolean> {
@@ -60,6 +65,8 @@ export async function notifyForMessage(message: Message): Promise<void> {
       chat.activeConversationId,
       focused,
       app.notificationsEnabled,
+      app.notifyMentions,
+      app.notifyDirectMessages,
     )
   ) {
     return;

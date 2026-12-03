@@ -701,11 +701,66 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     set((state) => {
       const existing = state.messagesByConversation[message.conversationId!] ?? [];
       if (existing.some((entry) => entry.id === message.id)) return state;
+
+      const server = state.servers.find(
+        (entry) => entry.config.id === message.serverId,
+      );
+      const windowFocused =
+        typeof document !== "undefined" && document.hasFocus();
+      const active =
+        state.activeConversationId === message.conversationId && windowFocused;
+      const countable =
+        !message.isOwn &&
+        !message.isHistory &&
+        (message.kind === "privmsg" ||
+          message.kind === "notice" ||
+          message.kind === "action");
+      const ownNick = server?.config.nick.toLocaleLowerCase() ?? "";
+      const mentioned =
+        countable &&
+        ownNick.length > 0 &&
+        message.content.toLocaleLowerCase().includes(ownNick);
+      const increment = countable && !active;
+
+      const conversations = increment
+        ? state.conversations.map((entry) =>
+            entry.id === message.conversationId
+              ? {
+                  ...entry,
+                  unreadCount: entry.unreadCount + 1,
+                  mentionCount: entry.mentionCount + (mentioned ? 1 : 0),
+                }
+              : entry,
+          )
+        : state.conversations;
+
+      const servers = increment
+        ? state.servers.map((entry) => {
+            if (entry.config.id !== message.serverId) return entry;
+            const scoped = conversations.filter(
+              (conversation) => conversation.serverId === entry.config.id,
+            );
+            return {
+              ...entry,
+              unreadCount: scoped.reduce(
+                (sum, conversation) => sum + conversation.unreadCount,
+                0,
+              ),
+              mentionCount: scoped.reduce(
+                (sum, conversation) => sum + conversation.mentionCount,
+                0,
+              ),
+            };
+          })
+        : state.servers;
+
       return {
         messagesByConversation: {
           ...state.messagesByConversation,
           [message.conversationId!]: [...existing, message],
         },
+        conversations,
+        servers,
       };
     });
   },
