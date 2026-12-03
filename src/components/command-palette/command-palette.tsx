@@ -27,6 +27,7 @@ import * as api from "@/services/api";
 import { useAppStore, type SettingsSection } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { SearchHit } from "@/types/ipc";
+import { useFocusTrap } from "@/hooks/use-focus-trap";
 
 const SETTINGS_COMMANDS: {
   id: SettingsSection;
@@ -99,6 +100,7 @@ export function CommandPalette() {
   const [searching, setSearching] = useState(false);
   const debouncedQuery = useDebouncedValue(query, 180);
   const searchSequence = useRef(0);
+  const paletteRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) {
@@ -146,6 +148,8 @@ export function CommandPalette() {
     [conversations],
   );
 
+  useFocusTrap(paletteRef, open);
+
   if (!open) return null;
 
   const close = () => setOpen(false);
@@ -158,6 +162,7 @@ export function CommandPalette() {
     <>
       <div className="dialog-overlay" onMouseDown={close} aria-hidden="true" />
       <div
+        ref={paletteRef}
         className="command-palette"
         role="dialog"
         aria-modal="true"

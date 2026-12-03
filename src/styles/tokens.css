@@ -24,9 +24,11 @@
   --bg-translucent: rgba(246, 246, 248, 0.82);
 
   --text-primary: #1d1d1f;
-  --text-secondary: #636366;
-  --text-tertiary: #8a8a8e;
-  --text-quaternary: #b0b0b4;
+  /* All text grays meet WCAG AA (>= 4.5:1) on every light surface,
+     including hover backgrounds. */
+  --text-secondary: #545458;
+  --text-tertiary: #5e5e62;
+  --text-quaternary: #636367;
   --text-inverse: #ffffff;
 
   --accent: #007aff;
@@ -67,6 +69,9 @@
   --radius-pill: 999px;
 
   --titlebar-height: 48px;
+  /* Height of the first row of the sidebar, chat and member panel headers
+     (excluding the 1px separator) so the three separators line up. */
+  --pane-header-height: 52px;
   --network-rail-width: 68px;
   --message-padding-y: 7px;
   --message-font-size: 15px;
@@ -99,9 +104,11 @@
   --bg-translucent: rgba(31, 31, 33, 0.84);
 
   --text-primary: #f2f2f4;
-  --text-secondary: #a5a5aa;
-  --text-tertiary: #7d7d82;
-  --text-quaternary: #5d5d62;
+  /* All text grays meet WCAG AA (>= 4.5:1) on every dark surface,
+     including hover backgrounds. */
+  --text-secondary: #b4b4b9;
+  --text-tertiary: #a3a3a8;
+  --text-quaternary: #9a9a9f;
   --text-inverse: #ffffff;
 
   --accent: #0a84ff;

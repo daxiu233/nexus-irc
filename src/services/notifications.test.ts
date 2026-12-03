@@ -67,3 +67,18 @@ describe("shouldNotify", () => {
     ).toBe(false);
   });
 });
+
+describe("shouldNotify filters", () => {
+  const args = [server, null, false, true, true, true] as const;
+
+  it("ignores replayed history", () => {
+    expect(shouldNotify({ ...message, isHistory: true }, conversation, ...args)).toBe(false);
+  });
+
+  it("ignores non-chat message kinds in DMs", () => {
+    const dm = { ...conversation, kind: "dm" as const };
+    expect(shouldNotify({ ...message, kind: "nick" }, dm, ...args)).toBe(false);
+    expect(shouldNotify({ ...message, kind: "quit" }, dm, ...args)).toBe(false);
+    expect(shouldNotify({ ...message, kind: "privmsg" }, dm, ...args)).toBe(true);
+  });
+});

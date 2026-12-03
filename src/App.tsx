@@ -10,11 +10,14 @@ import { JoinChannelDialog } from "@/components/chat/join-channel-dialog";
 import { Onboarding } from "@/components/onboarding/onboarding";
 import { SettingsPanel } from "@/components/settings/settings-panel";
 import { ToastViewport } from "@/components/ui/toast-viewport";
+import { LiveAnnouncer } from "@/components/app/live-announcer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppearance } from "@/hooks/use-appearance";
 import { useDockBadge } from "@/hooks/use-dock-badge";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import { subscribeToBackendEvents } from "@/services/events";
+import { useSettingsSync } from "@/hooks/use-settings-sync";
+import { useFocusRead } from "@/hooks/use-focus-read";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -31,6 +34,8 @@ export default function App() {
   useAppearance();
   useDockBadge();
   useGlobalShortcuts();
+  useSettingsSync();
+  useFocusRead();
 
   useEffect(() => {
     void useChatStore.getState().initialize();
@@ -40,13 +45,18 @@ export default function App() {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
 
-    void subscribeToBackendEvents().then((cleanup) => {
-      if (disposed) {
-        cleanup();
-        return;
-      }
-      unsubscribe = cleanup;
-    });
+    subscribeToBackendEvents()
+      .then((cleanup) => {
+        if (disposed) {
+          cleanup();
+          return;
+        }
+        unsubscribe = cleanup;
+      })
+      .catch((error: unknown) => {
+        console.error("Could not subscribe to backend events", error);
+        useAppStore.getState().pushToast("无法订阅后端事件，实时消息可能不会更新", "error");
+      });
 
     return () => {
       disposed = true;
@@ -107,6 +117,7 @@ export default function App() {
         {onboardingOpen ? <Onboarding /> : null}
         <JoinChannelDialog />
         <ToastViewport />
+        <LiveAnnouncer />
       </div>
     </TooltipProvider>
   );

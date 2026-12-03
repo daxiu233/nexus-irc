@@ -1,3 +1,4 @@
+import { requestWorkspaceReload } from "@/services/settings-sync";
 import { useMemo, useRef, useState } from "react";
 import {
   BookOpen,
@@ -767,6 +768,7 @@ export function DataSettings() {
         "success",
       );
       await useChatStore.getState().reload();
+      requestWorkspaceReload();
     } catch (error) {
       pushToast(
         error instanceof Error ? error.message : String(error),

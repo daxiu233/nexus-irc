@@ -24,6 +24,7 @@ import {
   getNextHistoryEntry,
   getPreviousHistoryEntry,
   getSlashCommandQuery,
+  isImeComposing,
   needsDraftTranslation,
   shouldSendOnEnter,
 } from "@/lib/composer";
@@ -32,9 +33,11 @@ import { languageLabel } from "@/lib/provider";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
+import { useComposerStore } from "@/stores/composer-store";
 import type { Conversation, TranslationResult } from "@/types/ipc";
 
 const EMPTY_MEMBERS: never[] = [];
+const EMPTY_HISTORY: string[] = [];
 
 interface ComposerProps {
   conversation: Conversation;
@@ -56,10 +59,17 @@ export function Composer({ conversation }: ComposerProps) {
   const pushToast = useAppStore((state) => state.pushToast);
   const sendOnEnter = useAppStore((state) => state.sendOnEnter);
   const insertion = useAppStore((state) => state.composerInsertion);
+  const clearComposerInsertion = useAppStore((state) => state.clearComposerInsertion);
 
-  const [text, setText] = useState("");
+  const [text, setText] = useState(
+    () => useComposerStore.getState().drafts[conversation.id] ?? "",
+  );
   const [caret, setCaret] = useState(0);
-  const [history, setHistory] = useState<string[]>([]);
+  const history = useComposerStore(
+    (state) => state.history[conversation.id] ?? EMPTY_HISTORY,
+  );
+  const pushHistory = useComposerStore((state) => state.pushHistory);
+  const setDraft = useComposerStore((state) => state.setDraft);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [historyDraft, setHistoryDraft] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
@@ -102,6 +112,11 @@ export function Composer({ conversation }: ComposerProps) {
     resizeTextarea();
   }, [resizeTextarea, text]);
 
+  // Persist the draft per conversation so switching channels never loses it.
+  useEffect(() => {
+    setDraft(conversation.id, text);
+  }, [conversation.id, setDraft, text]);
+
   useEffect(() => {
     if (pendingCaretRef.current === null) return;
     const nextCaret = pendingCaretRef.current;
@@ -119,20 +134,24 @@ export function Composer({ conversation }: ComposerProps) {
 
   useEffect(() => {
     if (!insertion || insertion.id === insertionIdRef.current) return;
+    // Only consume quotes addressed to this conversation, and consume them
+    // exactly once so a remounted composer never re-inserts a stale quote.
+    if (insertion.conversationId !== conversation.id) return;
     insertionIdRef.current = insertion.id;
+    clearComposerInsertion(insertion.id);
     setText((current) => {
       const base = current.trimEnd();
       const quote = `> ${insertion.text}\n`;
       return base ? `${base}\n${quote}` : quote;
     });
-    const frame = window.requestAnimationFrame(() => {
+    // Not cancelled on cleanup: clearing the insertion re-runs this effect.
+    window.requestAnimationFrame(() => {
       const element = textareaRef.current;
       if (!element) return;
       element.focus();
       element.setSelectionRange(element.value.length, element.value.length);
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [insertion]);
+  }, [clearComposerInsertion, conversation.id, insertion]);
 
   const closePreview = useCallback(() => {
     setPreviewOpen(false);
@@ -172,24 +191,27 @@ export function Composer({ conversation }: ComposerProps) {
     }
   }, [defaultProvider?.id, pushToast, targetLang, text]);
 
-  const rememberSent = useCallback((value: string) => {
-    setHistory((current) => {
-      if (current.at(-1) === value) return current;
-      return [...current, value].slice(-100);
-    });
-    setHistoryIndex(-1);
-    setHistoryDraft("");
-  }, []);
+  const rememberSent = useCallback(
+    (value: string) => {
+      pushHistory(conversation.id, value);
+      setHistoryIndex(-1);
+      setHistoryDraft("");
+    },
+    [conversation.id, pushHistory],
+  );
 
   const finishSend = useCallback(
     (value: string) => {
       rememberSent(value);
+      // Clear the stored draft directly: a command like /query may already
+      // have switched conversations and unmounted this composer.
+      setDraft(conversation.id, "");
       setText("");
       setCaret(0);
       closePreview();
       window.requestAnimationFrame(() => textareaRef.current?.focus());
     },
-    [closePreview, rememberSent],
+    [closePreview, conversation.id, rememberSent, setDraft],
   );
 
   const sendValue = useCallback(
@@ -288,6 +310,9 @@ export function Composer({ conversation }: ComposerProps) {
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // While an IME is composing, Enter/Esc/Tab/arrows belong to the IME.
+    if (isImeComposing(event, composingRef.current)) return;
+
     if (event.key === "Escape") {
       if (previewOpen) {
         event.stopPropagation();
@@ -346,9 +371,6 @@ export function Composer({ conversation }: ComposerProps) {
     });
 
     if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
-      if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
-        return;
-      }
       if (showCommands) {
         event.preventDefault();
         applyCommand(commandIndex);
@@ -504,7 +526,20 @@ export function Composer({ conversation }: ComposerProps) {
                 aria-label="可编辑的译文"
                 rows={2}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
+                  if (isImeComposing(event)) return;
+                  const modEnter =
+                    event.key === "Enter" &&
+                    (event.metaKey || event.ctrlKey) &&
+                    !event.shiftKey;
+                  const enter = shouldSendOnEnter({
+                    key: event.key,
+                    shiftKey: event.shiftKey,
+                    isComposing: false,
+                    nativeIsComposing: event.nativeEvent.isComposing,
+                    keyCode: event.keyCode,
+                    sendOnEnter,
+                  });
+                  if (modEnter || enter) {
                     event.preventDefault();
                     void sendTranslated();
                   }

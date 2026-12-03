@@ -22,6 +22,8 @@ import { cn } from "@/lib/cn";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Conversation } from "@/types/ipc";
+import { isImeComposing } from "@/lib/composer";
+import { connectionLabel } from "@/components/layout/network-rail";
 
 interface ChannelSidebarProps {
   width: number;
@@ -468,7 +470,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
       style={{ width, minWidth: width, maxWidth: width }}
       aria-label="频道与私信"
     >
-      <div className="flex h-[47px] flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-2.5">
+      <div className="flex h-[calc(var(--pane-header-height)+1px)] flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-2.5">
         <span
           className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[6px] bg-[var(--bg-elevated)] text-[9px] font-bold text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
           aria-hidden="true"
@@ -528,6 +530,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
             placeholder="筛选频道"
             aria-label="筛选频道与私信"
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Escape") {
                 event.stopPropagation();
                 setQuery("");
@@ -630,11 +633,15 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
       <div className="flex h-[34px] flex-none items-center gap-1.5 border-t border-[var(--border-subtle)] px-2.5 text-[10.5px] text-[var(--text-tertiary)]">
         <MessageSquare className="h-3 w-3" />
         <span className="truncate">
-          {activeServer?.config.nick ?? "shimeng"}@{activeServer?.config.host ?? "—"}
+          {activeServer
+            ? `${activeServer.config.nick || "—"}@${activeServer.config.host || "—"}`
+            : "未选择网络"}
         </span>
-        <span className="ml-auto rounded bg-[var(--bg-hover)] px-1.5 py-0.5 font-medium text-[var(--text-tertiary)]">
-          IRCv3
-        </span>
+        {activeServer ? (
+          <span className="ml-auto shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 font-medium text-[var(--text-tertiary)]">
+            {connectionLabel(activeServer.status.state)}
+          </span>
+        ) : null}
       </div>
     </aside>
   );

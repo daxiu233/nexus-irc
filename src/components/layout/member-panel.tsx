@@ -3,6 +3,7 @@ import { Search, UserRound, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { memberRole } from "@/lib/irc";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Member } from "@/types/ipc";
@@ -11,14 +12,14 @@ interface MemberPanelProps {
   width: number;
 }
 
+const ROLE_LABEL = { op: "管理员", voice: "发言权", member: "成员" } as const;
+
 function memberGroup(member: Member): string {
   if (member.away) return "离开";
-  if (member.prefix.includes("@") || member.prefix.includes("&")) return "管理员";
-  if (member.prefix.includes("+")) return "已认证";
-  return "成员";
+  return ROLE_LABEL[memberRole(member.prefix)];
 }
 
-const groupOrder = ["管理员", "已认证", "成员", "离开"];
+const groupOrder = ["管理员", "发言权", "成员", "离开"];
 
 export function MemberPanel({ width }: MemberPanelProps) {
   const activeConversationId = useChatStore((state) => state.activeConversationId);
@@ -58,7 +59,7 @@ export function MemberPanel({ width }: MemberPanelProps) {
       style={{ width, minWidth: width, maxWidth: width }}
       aria-label="频道成员"
     >
-      <div className="flex h-[52px] flex-none items-center gap-1 border-b border-[var(--border-subtle)] px-3">
+      <div className="flex h-[calc(var(--pane-header-height)+1px)] flex-none items-center gap-1 border-b border-[var(--border-subtle)] px-3">
         <div className="min-w-0 flex-1">
           <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">成员</div>
           <div className="text-[11px] text-[var(--text-tertiary)]">

@@ -4,11 +4,14 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import { isTauri } from "@tauri-apps/api/core";
+import { isMentioned } from "@/lib/irc";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Conversation, Message, ServerView } from "@/types/ipc";
 
 let permission: boolean | null = null;
+
+const NOTIFIABLE_KINDS = new Set<Message["kind"]>(["privmsg", "notice", "action"]);
 
 export function shouldNotify(
   message: Message,
@@ -21,13 +24,13 @@ export function shouldNotify(
   notifyDirectMessages: boolean,
 ): boolean {
   if (!notificationsEnabled || !conversation || !server || message.isOwn) return false;
+  // Replayed history (CHATHISTORY, ZNC playback) must never fire notifications.
+  if (message.isHistory) return false;
+  if (!NOTIFIABLE_KINDS.has(message.kind)) return false;
   if (!message.conversationId) return false;
   if (activeConversationId === conversation.id && windowFocused) return false;
 
-  const ownNick = server.config.nick.toLocaleLowerCase();
-  const mentioned =
-    ownNick.length > 0 &&
-    message.content.toLocaleLowerCase().includes(ownNick);
+  const mentioned = isMentioned(message.content, server.config.nick);
 
   if (conversation.kind === "dm") {
     return notificationsEnabled && notifyDirectMessages;

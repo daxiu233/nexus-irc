@@ -1369,3 +1369,30 @@
     display: none;
   }
 }
+
+/* Deterministic nick colours (see lib/nick-color.ts). Each pair is >= 4.5:1
+   on its theme's surfaces. */
+.nick-color {
+  color: var(--nick-light);
+}
+
+[data-theme="dark"] .nick-color {
+  color: var(--nick-dark);
+}
+
+.nick-avatar {
+  color: var(--nick-light);
+  background-color: color-mix(in srgb, var(--nick-light) 14%, transparent);
+}
+
+[data-theme="dark"] .nick-avatar {
+  color: var(--nick-dark);
+  background-color: color-mix(in srgb, var(--nick-dark) 22%, transparent);
+}
+
+/* Single-line channel topic; overrides IrcText's pre-wrap. */
+.topic-collapsed {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap !important;
+}

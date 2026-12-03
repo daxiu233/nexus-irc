@@ -26,6 +26,7 @@ import {
 } from "@/components/settings/settings-sections";
 import { useAppStore, type SettingsSection } from "@/stores/app-store";
 import { cn } from "@/lib/cn";
+import { useFocusTrap } from "@/hooks/use-focus-trap";
 
 const SECTIONS: {
   id: SettingsSection;
@@ -83,14 +84,17 @@ export function SettingsPanel({
   useEffect(() => {
     panelRef.current?.focus();
   }, []);
+  // Only the in-window overlay is a modal; the standalone settings window
+  // is a normal window and must not trap focus or claim aria-modal.
+  useFocusTrap(panelRef, !standalone);
 
   return (
     <div
       ref={panelRef}
       className={cn("settings-shell outline-none", standalone && "settings-shell-standalone")}
       tabIndex={-1}
-      role="dialog"
-      aria-modal="true"
+      role={standalone ? undefined : "dialog"}
+      aria-modal={standalone ? undefined : true}
       aria-label="设置"
     >
       {!standalone ? (

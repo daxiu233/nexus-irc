@@ -1,13 +1,16 @@
 import { useEffect } from "react";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
-import { matchesShortcut } from "@/lib/shortcuts";
+import { hasModKey, matchesShortcut } from "@/lib/shortcuts";
+import { isImeComposing } from "@/lib/composer";
 
 export function useGlobalShortcuts(): void {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const app = useAppStore.getState();
       if (app.shortcutRecording) return;
+      // Keys pressed while an IME is composing belong to the IME.
+      if (isImeComposing(event)) return;
       const chat = useChatStore.getState();
 
       if (event.key === "Escape") {
@@ -74,7 +77,7 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      if ((event.metaKey || event.ctrlKey) && /^[1-9]$/.test(event.key)) {
+      if (hasModKey(event) && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
         const favorites = chat.conversations
           .filter((conversation) => conversation.isFavorite)
           .sort((first, second) => first.sortOrder - second.sortOrder);

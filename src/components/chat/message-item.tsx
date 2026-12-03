@@ -11,6 +11,8 @@ import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { IrcText } from "@/components/chat/irc-text";
 import { copyText } from "@/lib/clipboard";
+import { isMentioned } from "@/lib/irc";
+import { nickColorStyle } from "@/lib/nick-color";
 import { cn } from "@/lib/cn";
 import { formatMessageTime } from "@/lib/time";
 import { useAppStore } from "@/stores/app-store";
@@ -23,12 +25,6 @@ interface MessageItemProps {
   grouped: boolean;
   ownNick: string;
   onQuote: (message: Message) => void;
-}
-
-function isMentioned(content: string, ownNick: string): boolean {
-  if (!ownNick) return false;
-  const escaped = ownNick.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[\\s,;:!?])@?${escaped}(?=$|[\\s,;:!?])`, "i").test(content);
 }
 
 function senderLabel(message: Message): string {
@@ -287,9 +283,14 @@ export const MessageItem = memo(function MessageItem({
               <button
                 type="button"
                 className={cn(
-                  "truncate text-[14px] font-semibold tracking-[-0.005em] text-[var(--text-primary)] hover:underline",
-                  message.kind === "notice" && "text-[var(--orange)]",
+                  "truncate text-[14px] font-semibold tracking-[-0.005em] hover:underline",
+                  message.kind === "notice"
+                    ? "text-[var(--orange)]"
+                    : message.sender
+                      ? "nick-color"
+                      : "text-[var(--text-primary)]",
                 )}
+                style={message.sender ? nickColorStyle(message.sender) : undefined}
                 onClick={handleSenderClick}
                 title={message.isOwn ? "你" : `与 ${sender} 私信`}
               >

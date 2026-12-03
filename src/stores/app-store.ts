@@ -70,7 +70,7 @@ interface AppState {
   onboardingStep: number;
   joinDialogOpen: boolean;
   toasts: Toast[];
-  composerInsertion: { id: number; text: string } | null;
+  composerInsertion: { id: number; conversationId: string; text: string } | null;
   conversationSearchRequest: { id: number; conversationId: string; query: string } | null;
   setTheme: (theme: Theme) => void;
   toggleTheme: () => void;
@@ -95,6 +95,8 @@ interface AppState {
   resetShortcuts: () => void;
   setShortcutRecording: (recording: boolean) => void;
   applyPreferences: (preferences: Preferences) => void;
+  /** Re-read localStorage-backed settings (another window may have changed them). */
+  reloadPersistedSettings: () => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
   setSettingsSection: (section: SettingsSection) => void;
@@ -106,7 +108,8 @@ interface AppState {
   setJoinDialogOpen: (open: boolean) => void;
   pushToast: (message: string, tone?: Toast["tone"]) => void;
   dismissToast: (id: number) => void;
-  insertIntoComposer: (text: string) => void;
+  insertIntoComposer: (conversationId: string, text: string) => void;
+  clearComposerInsertion: (id?: number) => void;
   requestConversationSearch: (conversationId: string, query: string) => void;
 }
 
@@ -350,6 +353,28 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   setShortcutRecording: (shortcutRecording) => set({ shortcutRecording }),
 
+  reloadPersistedSettings: () => {
+    const layout = readLayout();
+    const state = get();
+    set({
+      theme: readTheme(),
+      shortcuts: readShortcuts(),
+      showSystemMessages: layout.showSystemMessages ?? state.showSystemMessages,
+      sendOnEnter: layout.sendOnEnter ?? state.sendOnEnter,
+      notificationsEnabled: layout.notificationsEnabled ?? state.notificationsEnabled,
+      notifyMentions: layout.notifyMentions ?? state.notifyMentions,
+      notifyDirectMessages: layout.notifyDirectMessages ?? state.notifyDirectMessages,
+      notifyKeywords: layout.notifyKeywords ?? state.notifyKeywords,
+      allowCloudTranslation: layout.allowCloudTranslation ?? state.allowCloudTranslation,
+      diagnosticLogs: layout.diagnosticLogs ?? state.diagnosticLogs,
+      redactSecrets: layout.redactSecrets ?? state.redactSecrets,
+      defaultDisplayMode: layout.defaultDisplayMode ?? state.defaultDisplayMode,
+      defaultTargetLang: layout.defaultTargetLang ?? state.defaultTargetLang,
+      defaultTranslationEnabled:
+        layout.defaultTranslationEnabled ?? state.defaultTranslationEnabled,
+    });
+  },
+
   applyPreferences: (preferences) => {
     set({
       theme: preferences.theme,
@@ -422,8 +447,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
   },
 
-  insertIntoComposer: (text) => {
-    set({ composerInsertion: { id: Date.now() + Math.random(), text } });
+  insertIntoComposer: (conversationId, text) => {
+    set({
+      composerInsertion: { id: Date.now() + Math.random(), conversationId, text },
+    });
+  },
+
+  clearComposerInsertion: (id) => {
+    set((state) =>
+      id === undefined || state.composerInsertion?.id === id
+        ? { composerInsertion: null }
+        : state,
+    );
   },
 
   requestConversationSearch: (conversationId, query) => {

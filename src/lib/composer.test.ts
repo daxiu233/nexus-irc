@@ -3,6 +3,7 @@ import {
   completeChannel,
   completeNickname,
   getSlashCommandQuery,
+  isImeComposing,
   needsDraftTranslation,
   shouldSendOnEnter,
 } from "@/lib/composer";
@@ -100,5 +101,15 @@ describe("composer helpers", () => {
     expect(needsDraftTranslation("How do I configure SASL?", "en")).toBe(false);
     expect(needsDraftTranslation("How do I configure SASL?", "zh-CN")).toBe(true);
     expect(needsDraftTranslation("/join #rust", "en")).toBe(false);
+  });
+});
+
+describe("isImeComposing", () => {
+  it("detects every way browsers report an active composition", () => {
+    expect(isImeComposing({ isComposing: true })).toBe(true);
+    expect(isImeComposing({ nativeEvent: { isComposing: true } })).toBe(true);
+    expect(isImeComposing({ keyCode: 229 })).toBe(true);
+    expect(isImeComposing({ keyCode: 13 }, true)).toBe(true);
+    expect(isImeComposing({ keyCode: 13, nativeEvent: { isComposing: false } })).toBe(false);
   });
 });

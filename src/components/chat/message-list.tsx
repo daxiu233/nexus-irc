@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
@@ -32,7 +32,9 @@ export function MessageList({
   onQuote,
 }: MessageListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const restoreAnchor = useRef<{ key: string | number | bigint; delta: number } | null>(null);
   const previousConversation = useRef(conversation.id);
   const [showJump, setShowJump] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
@@ -41,7 +43,9 @@ export function MessageList({
   const hasMore = useChatStore(
     (state) => state.hasMoreByConversation[conversation.id] ?? false,
   );
-  const loadingOlder = useChatStore((state) => state.loadingOlder);
+  const loadingOlder = useChatStore(
+    (state) => state.loadingOlderByConversation[conversation.id] ?? false,
+  );
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages);
   const unreadAnchor = useChatStore(
     (state) =>
@@ -123,16 +127,61 @@ export function MessageList({
     return () => window.cancelAnimationFrame(frame);
   }, [conversation.id, items.length, scrollToBottom]);
 
+  // Keep pinned to the bottom when either the viewport or the content
+  // changes size (e.g. a translation arrives and grows the last message).
+  // Observing only the scroll container missed content growth.
   useEffect(() => {
     const element = parentRef.current;
+    const content = contentRef.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (!stickToBottom.current) return;
       window.requestAnimationFrame(() => scrollToBottom());
     });
     observer.observe(element);
+    if (content) observer.observe(content);
     return () => observer.disconnect();
   }, [scrollToBottom]);
+
+  const totalSize = virtualizer.getTotalSize();
+  useEffect(() => {
+    if (!stickToBottom.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (stickToBottom.current) scrollToBottom();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [scrollToBottom, totalSize]);
+
+  // Restore the reading position after older messages are prepended, so the
+  // view does not jump to the top of the newly loaded batch.
+  const loadOlder = useCallback(async () => {
+    const element = parentRef.current;
+    if (!element || loadingOlder || !hasMore) return;
+    const first = virtualizer
+      .getVirtualItems()
+      .find((virtualItem) => virtualItem.end > element.scrollTop);
+    restoreAnchor.current = first
+      ? { key: first.key, delta: element.scrollTop - first.start }
+      : null;
+    stickToBottom.current = false;
+    await loadOlderMessages(conversation.id);
+  }, [conversation.id, hasMore, loadOlderMessages, loadingOlder, virtualizer]);
+
+  useLayoutEffect(() => {
+    const anchor = restoreAnchor.current;
+    if (!anchor) return;
+    const index = items.findIndex((item) => item.key === anchor.key);
+    if (index < 0) return;
+    restoreAnchor.current = null;
+    if (index === 0) return;
+    const offset = virtualizer.getOffsetForIndex(index, "start")?.[0];
+    if (offset == null) return;
+    virtualizer.scrollToOffset(offset + anchor.delta);
+  }, [items, virtualizer]);
+
+  useEffect(() => {
+    restoreAnchor.current = null;
+  }, [conversation.id]);
 
   useEffect(() => {
     if (!searchQuery.trim() || items.length === 0) return;
@@ -150,6 +199,10 @@ export function MessageList({
     setShowJump(distance > 220);
     setAtBottom(distance < 90);
     setScrollTop(element.scrollTop);
+    // Auto-load older history when the user scrolls near the top.
+    if (element.scrollTop < 120 && hasMore && !loadingOlder && !searchQuery.trim()) {
+      void loadOlder();
+    }
   };
 
   const unreadOffset =
@@ -165,9 +218,9 @@ export function MessageList({
         ref={parentRef}
         className="scroll-thin absolute inset-0 overflow-y-auto overscroll-contain"
         onScroll={handleScroll}
-        role="log"
+        role="region"
         aria-label={`${conversation.name} 的消息`}
-        aria-live="polite"
+        tabIndex={0}
       >
         {hasMore ? (
           <div className="sticky top-0 z-10 flex justify-center py-2">
@@ -175,7 +228,7 @@ export function MessageList({
               type="button"
               className="ui-text-button h-6 bg-[var(--bg-elevated)] px-2.5 text-[10.5px] shadow-sm"
               disabled={loadingOlder}
-              onClick={() => void loadOlderMessages(conversation.id)}
+              onClick={() => void loadOlder()}
             >
               {loadingOlder ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -186,8 +239,9 @@ export function MessageList({
         ) : null}
 
         <div
+          ref={contentRef}
           style={{
-            height: `${virtualizer.getTotalSize()}px`,
+            height: `${totalSize}px`,
             position: "relative",
             width: "100%",
           }}
