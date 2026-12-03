@@ -1,6 +1,5 @@
 import {
   Command,
-  MessagesSquare,
   Moon,
   Search,
   Settings,
@@ -35,7 +34,12 @@ export function TitleBar() {
 
       <div className="flex items-center gap-2 pr-4" data-tauri-drag-region>
         <span className="app-logo">
-          <MessagesSquare className="h-[13px] w-[13px]" strokeWidth={2.2} />
+          <img
+            src="/nexus-icon.svg"
+            alt=""
+            className="h-[17px] w-[17px] rounded-[5px]"
+            draggable={false}
+          />
         </span>
         <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
           Nexus
