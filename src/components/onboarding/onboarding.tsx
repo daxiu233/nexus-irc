@@ -21,6 +21,7 @@ import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { ServerConfig, ServerView } from "@/types/ipc";
+import { useFocusTrap } from "@/hooks/use-focus-trap";
 
 type PresetId = "libera" | "oftc" | "custom";
 type AuthChoice = "sasl_plain" | "nick_serv" | "none";
@@ -255,6 +256,8 @@ export function Onboarding() {
       setFinishing(false);
     }
   };
+
+  useFocusTrap(shellRef);
 
   return (
     <div
