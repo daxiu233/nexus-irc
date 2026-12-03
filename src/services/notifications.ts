@@ -10,6 +10,8 @@ import type { Conversation, Message, ServerView } from "@/types/ipc";
 
 let permission: boolean | null = null;
 
+const NOTIFIABLE_KINDS = new Set<Message["kind"]>(["privmsg", "notice", "action"]);
+
 export function shouldNotify(
   message: Message,
   conversation: Conversation | undefined,
@@ -21,6 +23,9 @@ export function shouldNotify(
   notifyDirectMessages: boolean,
 ): boolean {
   if (!notificationsEnabled || !conversation || !server || message.isOwn) return false;
+  // Replayed history (CHATHISTORY, ZNC playback) must never fire notifications.
+  if (message.isHistory) return false;
+  if (!NOTIFIABLE_KINDS.has(message.kind)) return false;
   if (!message.conversationId) return false;
   if (activeConversationId === conversation.id && windowFocused) return false;
 
