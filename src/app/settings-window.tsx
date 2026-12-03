@@ -5,6 +5,7 @@ import { SettingsPanel } from "@/components/settings/settings-panel";
 import { ToastViewport } from "@/components/ui/toast-viewport";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppearance } from "@/hooks/use-appearance";
+import { useSettingsSync } from "@/hooks/use-settings-sync";
 import { useAppStore, type SettingsSection } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -30,6 +31,7 @@ function sectionFromUrl(): SettingsSection | null {
 
 export function SettingsWindowApp() {
   useAppearance();
+  useSettingsSync();
 
   useEffect(() => {
     document.title = "Nexus IRC 设置";

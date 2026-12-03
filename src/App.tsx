@@ -15,6 +15,7 @@ import { useAppearance } from "@/hooks/use-appearance";
 import { useDockBadge } from "@/hooks/use-dock-badge";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import { subscribeToBackendEvents } from "@/services/events";
+import { useSettingsSync } from "@/hooks/use-settings-sync";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -31,6 +32,7 @@ export default function App() {
   useAppearance();
   useDockBadge();
   useGlobalShortcuts();
+  useSettingsSync();
 
   useEffect(() => {
     void useChatStore.getState().initialize();
