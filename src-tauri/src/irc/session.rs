@@ -299,6 +299,47 @@ impl RateLimiter {
     }
 }
 
+const CTCP_WINDOW: Duration = Duration::from_secs(10);
+const CTCP_PER_SENDER_LIMIT: usize = 2;
+const CTCP_GLOBAL_LIMIT: usize = 4;
+
+/// Sliding-window limiter for automatic CTCP replies, per sender and
+/// globally, so a CTCP flood can neither fill the send queue (starving the
+/// user's own messages) nor get us killed for Excess Flood.
+#[derive(Default)]
+struct CtcpLimiter {
+    global: VecDeque<Instant>,
+    per_sender: HashMap<String, VecDeque<Instant>>,
+}
+
+impl CtcpLimiter {
+    fn allow(&mut self, sender_key: &str, now: Instant) -> bool {
+        let expired = |stamps: &mut VecDeque<Instant>| {
+            while stamps
+                .front()
+                .is_some_and(|stamp| now.duration_since(*stamp) >= CTCP_WINDOW)
+            {
+                stamps.pop_front();
+            }
+        };
+        expired(&mut self.global);
+        self.per_sender.retain(|_, stamps| {
+            expired(stamps);
+            !stamps.is_empty()
+        });
+        if self.global.len() >= CTCP_GLOBAL_LIMIT {
+            return false;
+        }
+        let sender = self.per_sender.entry(sender_key.to_string()).or_default();
+        if sender.len() >= CTCP_PER_SENDER_LIMIT {
+            return false;
+        }
+        sender.push_back(now);
+        self.global.push_back(now);
+        true
+    }
+}
+
 struct ConnectionCtx {
     isupport: Isupport,
     cap: CapNegotiator,
@@ -326,6 +367,7 @@ struct ConnectionCtx {
     /// Member lists being rebuilt from RPL_NAMREPLY, keyed by conversation
     /// id; swapped in on RPL_ENDOFNAMES.
     names_staging: HashMap<String, MemberList>,
+    ctcp_limiter: CtcpLimiter,
 }
 
 impl ConnectionCtx {
@@ -355,6 +397,7 @@ impl ConnectionCtx {
             seen_msgid_order: VecDeque::new(),
             batches: BatchRegistry::default(),
             names_staging: HashMap::new(),
+            ctcp_limiter: CtcpLimiter::default(),
         }
     }
 
@@ -1772,6 +1815,11 @@ impl SessionRuntime {
             None
         };
         if let Some(reply) = reply {
+            let sender_key = ctx.isupport.normalize_name(nick);
+            if !ctx.ctcp_limiter.allow(&sender_key, Instant::now()) {
+                tracing::debug!(%nick, command, "CTCP reply rate-limited");
+                return;
+            }
             if validate_outbound_line(&reply).is_ok() {
                 if let Err(error) = self.enqueue(ctx, reply) {
                     tracing::debug!(%error, "failed to queue CTCP reply");
@@ -2906,6 +2954,20 @@ mod tests {
         assert_eq!(fallback_nick("averylongnick", 0).as_deref(), Some("averylongnic_"));
         assert_eq!(fallback_nick("averylongnick", 7).as_deref(), Some("averylongnic7"));
         assert_eq!(fallback_nick("ninechars", 15).as_deref(), Some("ninecha15"));
+    }
+
+    #[test]
+    fn ctcp_limiter_caps_per_sender_and_globally() {
+        let start = Instant::now();
+        let mut limiter = CtcpLimiter::default();
+        assert!(limiter.allow("alice", start));
+        assert!(limiter.allow("alice", start));
+        assert!(!limiter.allow("alice", start), "per-sender limit");
+        assert!(limiter.allow("bob", start));
+        assert!(limiter.allow("carol", start));
+        assert!(!limiter.allow("dave", start), "global limit");
+        let later = start + CTCP_WINDOW;
+        assert!(limiter.allow("alice", later), "window slides");
     }
 
     #[test]
