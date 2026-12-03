@@ -716,6 +716,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sasl_configured_but_not_offered_does_not_register_unauthenticated() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (port, mut client_lines, _inject, mock_task) = start_mock_server().await;
+        let mut config = test_config(port);
+        config.auth_method = AuthMethod::SaslPlain;
+        config.sasl_account = Some("tester".to_string());
+        storage.save_server(&config).await.expect("save server");
+        let credentials = Arc::new(MemorySecretStore::new());
+        credentials
+            .set("server/test-server/sasl_password", "secret")
+            .await
+            .expect("store sasl password");
+
+        let events = EventBus::new(256);
+        let mut event_rx = events.subscribe();
+        let manager = IrcManager::new(Arc::new(storage), credentials, events);
+        manager.connect(config).await.expect("connect");
+
+        let request = recv_until(&mut client_lines, "CAP REQ", Duration::from_secs(5)).await;
+        assert!(!request.contains("sasl"), "{request}");
+        let reason = timeout(Duration::from_secs(5), async {
+            loop {
+                match event_rx.recv().await {
+                    Ok(AppEvent::ServerStatus { status })
+                        if matches!(
+                            status.state,
+                            ConnectionState::Reconnecting | ConnectionState::Error
+                        ) =>
+                    {
+                        return status.message.unwrap_or_default();
+                    }
+                    Ok(AppEvent::ServerStatus { status })
+                        if status.state == ConnectionState::Connected =>
+                    {
+                        panic!("registered without SASL");
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("SASL failure status");
+        assert!(reason.contains("SASL"), "{reason}");
+        assert!(reason.contains("does not offer SASL"), "{reason}");
+        while let Ok(line) = client_lines.try_recv() {
+            assert!(!line.starts_with("CAP END"), "registered anyway: {line}");
+        }
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
     async fn registers_through_stored_http_connect_proxy_with_keychain_password() {
         let directory = tempfile::tempdir().expect("temp dir");
         let storage = Storage::connect(&directory.path().join("nexusirc.db"))

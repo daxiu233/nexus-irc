@@ -310,6 +310,7 @@ struct ConnectionCtx {
     sasl: SaslState,
     sasl_attempted: bool,
     sasl_succeeded: bool,
+    cap_nak_retried: bool,
     cap_ls_deadline: Option<Instant>,
     cap_req_deadline: Option<Instant>,
     sasl_deadline: Option<Instant>,
@@ -337,6 +338,7 @@ impl ConnectionCtx {
             sasl: SaslState::Idle,
             sasl_attempted: false,
             sasl_succeeded: false,
+            cap_nak_retried: false,
             cap_ls_deadline: None,
             cap_req_deadline: None,
             sasl_deadline: None,
@@ -1161,6 +1163,20 @@ impl SessionRuntime {
             }
             CapSubCommand::NAK => {
                 ctx.cap.reject(&frame.capabilities);
+                let rejected_many = frame.capabilities.split_whitespace().nth(1).is_some();
+                if !ctx.registered && !ctx.cap_nak_retried && rejected_many {
+                    // CAP REQ is atomic: one unknown capability NAKs the whole
+                    // list (including sasl). Retry each capability alone once.
+                    ctx.cap_nak_retried = true;
+                    let lines = ctx.cap.request_individually(&frame.capabilities);
+                    if !lines.is_empty() {
+                        for line in lines {
+                            send_immediate(sink, &line, false).await?;
+                        }
+                        ctx.cap_req_deadline = Some(Instant::now() + CAP_REQ_TIMEOUT);
+                        return Ok(());
+                    }
+                }
                 if !ctx.cap.has_pending_request() {
                     ctx.cap_req_deadline = None;
                 }
@@ -1196,7 +1212,7 @@ impl SessionRuntime {
         if self.wants_sasl() && !ctx.cap.supports("sasl") {
             tracing::warn!(
                 server_id = %self.config.id,
-                "IRC server does not offer SASL; falling back to configured authentication"
+                "IRC server does not offer SASL; refusing to register unauthenticated"
             );
         }
         let desired = ctx.cap.desired_capabilities(
@@ -1321,6 +1337,19 @@ impl SessionRuntime {
     ) -> Result<(), ConnectionOutcome> {
         if ctx.caps_finished {
             return Ok(());
+        }
+        if !ctx.registered && self.wants_sasl() && !ctx.sasl_attempted {
+            // SASL is configured but never started (not offered, mechanism
+            // missing, REQ NAKed, or no CAP support at all). Registering
+            // anyway would silently leave the user unauthenticated.
+            ctx.caps_finished = true;
+            ctx.cap.mark_ended();
+            ctx.cap_ls_deadline = None;
+            ctx.cap_req_deadline = None;
+            return Err(ConnectionOutcome::AuthFailed(format!(
+                "SASL is configured but could not be used: {}",
+                self.sasl_unavailable_reason(ctx)
+            )));
         }
         ctx.caps_finished = true;
         ctx.cap.mark_ended();
@@ -2481,6 +2510,24 @@ impl SessionRuntime {
         let (tx, rx) = oneshot::channel();
         if self.persist_tx.send(PersistJob::Flush(tx)).await.is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+        }
+    }
+
+    fn sasl_unavailable_reason(&self, ctx: &ConnectionCtx) -> String {
+        let mechanism = match self.config.auth_method {
+            AuthMethod::SaslExternal => "EXTERNAL",
+            _ => "PLAIN",
+        };
+        if !ctx.cap.ls_complete() {
+            "the server did not answer capability negotiation (CAP LS)".to_string()
+        } else if !ctx.cap.supports("sasl") {
+            "the server does not offer SASL".to_string()
+        } else if !ctx.cap.sasl_mechanisms().is_empty()
+            && !ctx.cap.sasl_mechanisms().contains(mechanism)
+        {
+            format!("the server does not offer SASL {mechanism}")
+        } else {
+            "the server refused the SASL capability".to_string()
         }
     }
 
