@@ -74,6 +74,10 @@ struct TranslationInner {
     events: EventBus,
     config: TranslationConfig,
     global_semaphore: Arc<Semaphore>,
+    /// Bounds how many queued auto-translation jobs may run at once. The
+    /// worker takes a slot *before* spawning, so a busy channel backs up in
+    /// the bounded queue instead of spawning unbounded tasks.
+    job_slots: Arc<Semaphore>,
     provider_semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
     in_flight: Arc<Mutex<HashMap<String, InFlightEntry>>>,
 }
@@ -145,6 +149,7 @@ impl TranslationService {
             http,
             events,
             global_semaphore: Arc::new(Semaphore::new(config.global_concurrency.max(1))),
+            job_slots: Arc::new(Semaphore::new(config.global_concurrency.max(1))),
             provider_semaphores: Mutex::new(HashMap::new()),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             config: config.clone(),
@@ -321,18 +326,6 @@ impl TranslationService {
         };
         let _guard = guard;
 
-        let _global = self
-            .inner
-            .global_semaphore
-            .acquire()
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?;
-        let provider_semaphore = provider_semaphore(&self.inner, &provider.config.id);
-        let _provider_permit = provider_semaphore
-            .acquire_owned()
-            .await
-            .map_err(|error| AppError::internal(error.to_string()))?;
-
         let mut protector = Protector::new();
         let protected_text = protector.protect(&request.text);
         let mut translate_request = TranslateRequest::new(protected_text, target.clone());
@@ -431,8 +424,12 @@ pub type SharedTranslation = Arc<TranslationService>;
 
 async fn run_worker(inner: Arc<TranslationInner>, mut receiver: mpsc::Receiver<TranslationJob>) {
     while let Some(job) = receiver.recv().await {
+        let Ok(slot) = Arc::clone(&inner.job_slots).acquire_owned().await else {
+            break;
+        };
         let inner = Arc::clone(&inner);
         tokio::spawn(async move {
+            let _slot = slot;
             if let Err(error) = process_job(inner, job).await {
                 tracing::warn!(%error, "translation job failed");
             }
@@ -532,17 +529,6 @@ async fn run_message_translation(
     };
     let _guard = guard;
 
-    let _global = inner
-        .global_semaphore
-        .acquire()
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let provider_semaphore = provider_semaphore(inner, &provider.config.id);
-    let _provider_permit = provider_semaphore
-        .acquire_owned()
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-
     let mut protector = Protector::new();
     let protected_text = protector.protect(&message.content);
     let protected_context = context
@@ -623,12 +609,26 @@ async fn call_with_retries(
 ) -> Result<TranslateResponse, TranslateError> {
     let max_attempts = inner.config.max_attempts.max(1);
     let mut last_error = None;
+    let provider_semaphore = provider_semaphore(inner, &provider.config.id);
     for attempt in 1..=max_attempts {
-        let result = tokio::time::timeout(
-            Duration::from_millis(request.timeout_ms.max(1)),
-            provider.provider.translate(request.clone()),
-        )
-        .await;
+        // Permits are held only for the provider call itself and released
+        // before any retry back-off, so a sleeping retry never blocks others.
+        let result = {
+            let _global = inner
+                .global_semaphore
+                .acquire()
+                .await
+                .map_err(|error| TranslateError::Unavailable(error.to_string()))?;
+            let _provider_permit = provider_semaphore
+                .acquire()
+                .await
+                .map_err(|error| TranslateError::Unavailable(error.to_string()))?;
+            tokio::time::timeout(
+                Duration::from_millis(request.timeout_ms.max(1)),
+                provider.provider.translate(request.clone()),
+            )
+            .await
+        };
         let error = match result {
             Ok(Ok(response)) if !response.translated_text.trim().is_empty() => {
                 let used_characters = response
