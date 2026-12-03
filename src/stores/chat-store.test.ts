@@ -58,8 +58,9 @@ beforeEach(() => {
     loading: false,
     initializing: false,
     initialized: true,
-    messagesLoading: false,
-    loadingOlder: false,
+    loadingByConversation: {},
+    errorByConversation: {},
+    loadingOlderByConversation: {},
     error: null,
   });
 });

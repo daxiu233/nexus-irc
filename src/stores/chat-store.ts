@@ -40,8 +40,12 @@ interface ChatState {
   loading: boolean;
   initializing: boolean;
   initialized: boolean;
-  messagesLoading: boolean;
-  loadingOlder: boolean;
+  /** Initial message load in flight, per conversation. */
+  loadingByConversation: Record<string, boolean>;
+  /** Last message-load error, per conversation. */
+  errorByConversation: Record<string, string>;
+  loadingOlderByConversation: Record<string, boolean>;
+  /** Workspace bootstrap error (not tied to any conversation). */
   error: string | null;
   initialize: () => Promise<void>;
   reload: () => Promise<void>;
@@ -99,6 +103,13 @@ function errorMessage(error: unknown): string {
     return String(error.message);
   }
   return "发生了未知错误";
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
 
 function unique<T>(items: T[]): T[] {
@@ -168,8 +179,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   loading: true,
   initializing: false,
   initialized: false,
-  messagesLoading: false,
-  loadingOlder: false,
+  loadingByConversation: {},
+  errorByConversation: {},
+  loadingOlderByConversation: {},
   error: null,
 
   initialize: async () => {
@@ -345,7 +357,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   ensureMessages: async (conversationId) => {
     if (get().messagesLoaded[conversationId]) return;
-    set({ messagesLoading: true });
+    if (get().loadingByConversation[conversationId]) return;
+    set((state) => ({
+      loadingByConversation: { ...state.loadingByConversation, [conversationId]: true },
+    }));
 
     try {
       const [page, members] = await Promise.all([
@@ -378,24 +393,40 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             ...state.membersByConversation,
             [conversationId]: members,
           },
-          messagesLoading: false,
-          error: null,
+          loadingByConversation: withoutKey(state.loadingByConversation, conversationId),
+          errorByConversation: withoutKey(state.errorByConversation, conversationId),
         };
       });
     } catch (error) {
-      set({ messagesLoading: false, error: errorMessage(error) });
+      set((state) => ({
+        loadingByConversation: withoutKey(state.loadingByConversation, conversationId),
+        errorByConversation: {
+          ...state.errorByConversation,
+          [conversationId]: errorMessage(error),
+        },
+      }));
       useAppStore.getState().pushToast(errorMessage(error), "error");
     }
   },
 
   loadOlderMessages: async (conversationId) => {
     const state = get();
-    if (state.loadingOlder || !state.hasMoreByConversation[conversationId]) return;
+    if (
+      state.loadingOlderByConversation[conversationId] ||
+      !state.hasMoreByConversation[conversationId]
+    ) {
+      return;
+    }
     const existing = state.messagesByConversation[conversationId] ?? [];
     const oldest = existing[0]?.timestamp;
     if (!oldest) return;
 
-    set({ loadingOlder: true });
+    set((current) => ({
+      loadingOlderByConversation: {
+        ...current.loadingOlderByConversation,
+        [conversationId]: true,
+      },
+    }));
     try {
       const page = await api.listMessages(conversationId, {
         limit: 100,
@@ -417,11 +448,19 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             ...current.hasMoreByConversation,
             [conversationId]: page.hasMore,
           },
-          loadingOlder: false,
+          loadingOlderByConversation: withoutKey(
+            current.loadingOlderByConversation,
+            conversationId,
+          ),
         };
       });
     } catch (error) {
-      set({ loadingOlder: false });
+      set((current) => ({
+        loadingOlderByConversation: withoutKey(
+          current.loadingOlderByConversation,
+          conversationId,
+        ),
+      }));
       useAppStore.getState().pushToast(errorMessage(error), "error");
     }
   },

@@ -43,7 +43,9 @@ export function MessageList({
   const hasMore = useChatStore(
     (state) => state.hasMoreByConversation[conversation.id] ?? false,
   );
-  const loadingOlder = useChatStore((state) => state.loadingOlder);
+  const loadingOlder = useChatStore(
+    (state) => state.loadingOlderByConversation[conversation.id] ?? false,
+  );
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages);
   const unreadAnchor = useChatStore(
     (state) =>

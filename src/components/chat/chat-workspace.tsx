@@ -219,7 +219,16 @@ export function ChatWorkspace() {
   const membersByConversation = useChatStore((state) => state.membersByConversation);
   const loading = useChatStore((state) => state.loading);
   const error = useChatStore((state) => state.error);
-  const messagesLoading = useChatStore((state) => state.messagesLoading);
+  const messagesLoading = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.loadingByConversation[state.activeConversationId] ?? false)
+      : false,
+  );
+  const conversationError = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.errorByConversation[state.activeConversationId] ?? null)
+      : null,
+  );
   const initialize = useChatStore((state) => state.initialize);
   const ensureMessages = useChatStore((state) => state.ensureMessages);
   const showSystemMessages = useAppStore((state) => state.showSystemMessages);
@@ -337,9 +346,9 @@ export function ChatWorkspace() {
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
           正在加载消息…
         </div>
-      ) : error && messages.length === 0 ? (
+      ) : conversationError && messages.length === 0 ? (
         <ErrorState
-          message={error}
+          message={conversationError}
           onRetry={() => void ensureMessages(conversation.id)}
         />
       ) : (
