@@ -32,6 +32,7 @@ export function MessageList({
   onQuote,
 }: MessageListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const previousConversation = useRef(conversation.id);
   const [showJump, setShowJump] = useState(false);
@@ -123,16 +124,31 @@ export function MessageList({
     return () => window.cancelAnimationFrame(frame);
   }, [conversation.id, items.length, scrollToBottom]);
 
+  // Keep pinned to the bottom when either the viewport or the content
+  // changes size (e.g. a translation arrives and grows the last message).
+  // Observing only the scroll container missed content growth.
   useEffect(() => {
     const element = parentRef.current;
+    const content = contentRef.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (!stickToBottom.current) return;
       window.requestAnimationFrame(() => scrollToBottom());
     });
     observer.observe(element);
+    if (content) observer.observe(content);
     return () => observer.disconnect();
   }, [scrollToBottom]);
+
+  const totalSize = virtualizer.getTotalSize();
+  useEffect(() => {
+    if (!stickToBottom.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (stickToBottom.current) scrollToBottom();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [scrollToBottom, totalSize]);
+
 
   useEffect(() => {
     if (!searchQuery.trim() || items.length === 0) return;
@@ -186,8 +202,9 @@ export function MessageList({
         ) : null}
 
         <div
+          ref={contentRef}
           style={{
-            height: `${virtualizer.getTotalSize()}px`,
+            height: `${totalSize}px`,
             position: "relative",
             width: "100%",
           }}
