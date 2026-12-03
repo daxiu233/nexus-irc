@@ -2,6 +2,7 @@ import { create } from "zustand";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { mergeMessageSegments } from "@/lib/message-segments";
+import { parseSlashCommand } from "@/lib/commands";
 import type {
   Conversation,
   ConnectionStatus,
@@ -43,7 +44,7 @@ interface ChatState {
   reload: () => Promise<void>;
   selectConversation: (conversationId: string) => Promise<void>;
   selectServer: (serverId: string) => Promise<void>;
-  openDirectMessage: (nick: string) => Promise<void>;
+  openDirectMessage: (nick: string, serverId?: string) => Promise<void>;
   ensureMessages: (conversationId: string) => Promise<void>;
   loadOlderMessages: (conversationId: string) => Promise<void>;
   sendMessage: (text: string, kindOverride?: Message["kind"]) => Promise<boolean>;
@@ -425,42 +426,78 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     );
     if (!conversation) return false;
 
-    if (trimmed.startsWith("/") && !kindOverride) {
-      const [command, ...rest] = trimmed.slice(1).split(/\s+/);
-      const argument = rest.join(" ");
+    if (!kindOverride && trimmed.startsWith("//")) {
+      // "//text" escapes a leading slash and is sent as a normal message.
+      return get().sendMessage(trimmed.slice(1), "privmsg");
+    }
 
-      if (command.toLocaleLowerCase() === "join") {
-        return get().joinChannel(conversation.serverId, argument);
-      }
+    const command = kindOverride
+      ? null
+      : parseSlashCommand(trimmed, { target: conversation.name, kind: conversation.kind });
 
-      if (command.toLocaleLowerCase() === "me") {
-        if (!argument) return false;
-        if (api.isDemoMode()) {
-          return get().sendMessage(argument, "action");
-        }
-        try {
-          await api.sendRaw(
-            conversation.serverId,
-            `PRIVMSG ${conversation.name} :\u0001ACTION ${argument}\u0001`,
-          );
-          return true;
-        } catch (error) {
-          useAppStore.getState().pushToast(errorMessage(error), "error");
-          return false;
-        }
-      }
-
-      if (api.isDemoMode()) {
-        useAppStore.getState().pushToast(`演示模式：已识别 /${command}，未发送到网络`);
-        return true;
-      }
-
-      try {
-        await api.sendRaw(conversation.serverId, trimmed.slice(1));
-        return true;
-      } catch (error) {
+    if (command) {
+      const toastError = (error: unknown) => {
         useAppStore.getState().pushToast(errorMessage(error), "error");
         return false;
+      };
+      switch (command.type) {
+        case "error":
+          useAppStore.getState().pushToast(command.message, "error");
+          return false;
+        case "join":
+          return get().joinChannel(conversation.serverId, command.channel);
+        case "query": {
+          await get().openDirectMessage(command.nick, conversation.serverId);
+          const opened = get().conversations.find(
+            (entry) => entry.id === get().activeConversationId,
+          );
+          // Never fall through to the previous channel if the DM did not open.
+          if (opened?.kind !== "dm" || opened.nameKey !== command.nick.toLocaleLowerCase()) {
+            return false;
+          }
+          if (!command.text) return true;
+          return get().sendMessage(command.text, "privmsg");
+        }
+        case "action":
+          if (api.isDemoMode()) return get().sendMessage(command.text, "action");
+          try {
+            await api.sendMessage({
+              serverId: conversation.serverId,
+              target: command.target,
+              text: `\u0001ACTION ${command.text}\u0001`,
+            });
+            return true;
+          } catch (error) {
+            return toastError(error);
+          }
+        case "message":
+          if (api.isDemoMode()) {
+            useAppStore
+              .getState()
+              .pushToast(`演示模式：PRIVMSG ${command.target}，未发送到网络`);
+            return true;
+          }
+          try {
+            await api.sendMessage({
+              serverId: conversation.serverId,
+              target: command.target,
+              text: command.text,
+            });
+            return true;
+          } catch (error) {
+            return toastError(error);
+          }
+        case "raw":
+          if (api.isDemoMode()) {
+            useAppStore.getState().pushToast(`演示模式：${command.line}，未发送到网络`);
+            return true;
+          }
+          try {
+            await api.sendRaw(conversation.serverId, command.line);
+            return true;
+          } catch (error) {
+            return toastError(error);
+          }
       }
     }
 
