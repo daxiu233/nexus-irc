@@ -12,9 +12,10 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 - 已实现 SOCKS5 / HTTP CONNECT 代理，可在设置中按网络绑定。
 - 已实现可自定义全局快捷键，带冲突检测和恢复默认。
 - 设置中心使用独立原生 `WebviewWindow`，主窗口保持聊天状态。
+- 支持工作区配置导入、未读消息跳转、频道/私信拖拽排序。
 - 已接入 macOS 原生通知（提及/私信）和 Dock 未读徽标。
 - 已连接 Libera.Chat 的 `#libera` / `#python` 做过原生窗口验收。
-- 测试：Rust 66 项、前端 17 项通过；`pnpm build` 与 `cargo test` 通过。
+- 测试：Rust 66 项、前端 19 项通过；`pnpm build` 与 `cargo test` 通过。
 
 ## 截图
 

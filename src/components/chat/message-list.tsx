@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, Loader2, MessageSquareDashed, SearchX } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Loader2,
+  MessageSquareDashed,
+  SearchX,
+} from "lucide-react";
 import { DateSeparator } from "@/components/chat/date-separator";
 import { MessageItem } from "@/components/chat/message-item";
 import { SystemMessage } from "@/components/chat/system-message";
@@ -29,12 +35,21 @@ export function MessageList({
   const stickToBottom = useRef(true);
   const previousConversation = useRef(conversation.id);
   const [showJump, setShowJump] = useState(false);
+  const [atBottom, setAtBottom] = useState(true);
+  const [scrollTop, setScrollTop] = useState(0);
 
   const hasMore = useChatStore(
     (state) => state.hasMoreByConversation[conversation.id] ?? false,
   );
   const loadingOlder = useChatStore((state) => state.loadingOlder);
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages);
+  const unreadAnchor = useChatStore(
+    (state) =>
+      state.unreadJumpTargetByConversation[conversation.id] ??
+      state.unreadAnchorByConversation[conversation.id] ??
+      null,
+  );
+  const clearUnreadAnchor = useChatStore((state) => state.clearUnreadAnchor);
 
   const visibleMessages = useMemo(() => {
     let list = messages;
@@ -49,6 +64,17 @@ export function MessageList({
     () => buildMessageItems(visibleMessages, { collapseSystem: true }),
     [visibleMessages],
   );
+  const unreadIndex = useMemo(() => {
+    if (!unreadAnchor) return -1;
+    const exact = items.findIndex(
+      (item) => item.type === "message" && item.message.id === unreadAnchor.messageId,
+    );
+    if (exact !== -1) return exact;
+    return items.findIndex(
+      (item) =>
+        item.type === "message" && item.message.timestamp >= unreadAnchor.timestamp,
+    );
+  }, [items, unreadAnchor]);
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -75,8 +101,16 @@ export function MessageList({
       behavior: smooth ? "smooth" : "auto",
     });
     stickToBottom.current = true;
+    setAtBottom(true);
     setShowJump(false);
   }, []);
+
+  const scrollToUnread = useCallback(() => {
+    if (unreadIndex < 0) return;
+    virtualizer.scrollToIndex(unreadIndex, { align: "start" });
+    stickToBottom.current = false;
+    clearUnreadAnchor(conversation.id);
+  }, [clearUnreadAnchor, conversation.id, unreadIndex, virtualizer]);
 
   useEffect(() => {
     const conversationChanged = previousConversation.current !== conversation.id;
@@ -114,7 +148,16 @@ export function MessageList({
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
     stickToBottom.current = distance < 90;
     setShowJump(distance > 220);
+    setAtBottom(distance < 90);
+    setScrollTop(element.scrollTop);
   };
+
+  const unreadOffset =
+    unreadIndex >= 0
+      ? (virtualizer.getOffsetForIndex(unreadIndex, "start")?.[0] ?? null)
+      : null;
+  const showUnreadJump =
+    !atBottom && unreadOffset !== null && unreadOffset < scrollTop - 1;
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -214,16 +257,31 @@ export function MessageList({
         ) : null}
       </div>
 
-      {showJump ? (
-        <button
-          type="button"
-          className="absolute bottom-4 right-5 z-20 flex h-7 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-[10.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:text-[var(--text-primary)]"
-          onClick={() => scrollToBottom(true)}
-          aria-label="跳到最新消息"
-        >
-          <ArrowDown className="h-3 w-3" />
-          最新消息
-        </button>
+      {showUnreadJump || showJump ? (
+        <div className="absolute bottom-4 right-5 z-20 flex flex-col items-end gap-2">
+          {showUnreadJump ? (
+            <button
+              type="button"
+              className="flex h-7 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-[10.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:text-[var(--text-primary)]"
+              onClick={scrollToUnread}
+              aria-label="跳到第一条未读消息"
+            >
+              <ArrowUp className="h-3 w-3" />
+              跳到第一条未读
+            </button>
+          ) : null}
+          {showJump ? (
+            <button
+              type="button"
+              className="flex h-7 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-[10.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:text-[var(--text-primary)]"
+              onClick={() => scrollToBottom(true)}
+              aria-label="跳到最新消息"
+            >
+              <ArrowDown className="h-3 w-3" />
+              最新消息
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

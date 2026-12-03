@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Database,
@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Shield,
   Trash2,
+  Upload,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -23,6 +24,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ProxySettings } from "@/components/settings/proxy-settings";
 import { ShortcutSettings } from "@/components/settings/shortcut-settings";
+import { importWorkspace } from "@/services/api";
 import { displayModeLabel, languageLabel } from "@/lib/provider";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -698,6 +700,8 @@ export function DataSettings() {
   const messagesByConversation = useChatStore((state) => state.messagesByConversation);
   const conversations = useChatStore((state) => state.conversations);
   const servers = useChatStore((state) => state.servers);
+  const importRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
 
   const storageSize = useMemo(() => {
     const messageCount = Object.values(messagesByConversation).reduce(
@@ -753,6 +757,27 @@ export function DataSettings() {
     pushToast("本地布局缓存已清理", "success");
   };
 
+  const importWorkspaceFile = async (file: File) => {
+    setImporting(true);
+    try {
+      const payload = await file.text();
+      const summary = await importWorkspace(payload);
+      pushToast(
+        `已导入 ${summary.servers} 个网络、${summary.conversations} 个会话`,
+        "success",
+      );
+      await useChatStore.getState().reload();
+    } catch (error) {
+      pushToast(
+        error instanceof Error ? error.message : String(error),
+        "error",
+      );
+    } finally {
+      setImporting(false);
+      if (importRef.current) importRef.current.value = "";
+    }
+  };
+
   return (
     <div>
       <SettingsPageHeader
@@ -796,15 +821,29 @@ export function DataSettings() {
         />
         <SettingsRow
           label="导入工作区"
-          description="导入需要后端迁移工具校验；Phase 1 提供完整导入流程。"
+          description="导入网络和频道配置，不包含凭据或消息；界面偏好保留本机。"
           control={
-            <button
-              type="button"
-              className="ui-text-button h-6 px-2 text-[10.5px]"
-              disabled
-            >
-              暂不可用
-            </button>
+            <>
+              <input
+                ref={importRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) void importWorkspaceFile(file);
+                }}
+              />
+              <button
+                type="button"
+                className="ui-text-button h-6 px-2 text-[10.5px]"
+                disabled={importing}
+                onClick={() => importRef.current?.click()}
+              >
+                <Upload className="h-3 w-3" />
+                {importing ? "导入中…" : "导入"}
+              </button>
+            </>
           }
         />
       </SettingsGroup>

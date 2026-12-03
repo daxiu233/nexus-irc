@@ -1,12 +1,13 @@
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Bootstrap, ConnectionStatus, Conversation, DraftTranslationRequest, JoinPartRequest, Member,
-    MessagePage, Preferences, ProviderConfig, ProviderHealth, ProviderHealthStatus, ProviderInput,
-    ProviderSecretInput, ProxyConfig, ProxyInput, SearchHit, SendMessageRequest, ServerConfig,
-    ServerView, TranslateMessageRequest, TranslationResult, TranslationView,
+    Bootstrap, ConnectionStatus, Conversation, DraftTranslationRequest, ImportSummary,
+    JoinPartRequest, Member, MessagePage, Preferences, ProviderConfig, ProviderHealth,
+    ProviderHealthStatus, ProviderInput, ProviderSecretInput, ProxyConfig, ProxyInput, SearchHit,
+    SendMessageRequest, ServerConfig, ServerView, TranslateMessageRequest, TranslationResult,
+    TranslationView, WorkspaceImport,
 };
 use crate::state::AppState;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
@@ -480,6 +481,18 @@ pub async fn list_conversations(state: State<'_, AppState>) -> AppResult<Vec<Con
 }
 
 #[tauri::command]
+pub async fn reorder_conversations(
+    state: State<'_, AppState>,
+    server_id: String,
+    ordered_ids: Vec<String>,
+) -> AppResult<()> {
+    state
+        .storage
+        .reorder_conversations(&server_id, &ordered_ids)
+        .await
+}
+
+#[tauri::command]
 pub async fn open_settings_window(app: AppHandle, section: Option<String>) -> AppResult<()> {
     let section = match section.as_deref().unwrap_or("general") {
         "general" | "appearance" | "networks" | "translation" | "providers" | "notifications"
@@ -505,4 +518,79 @@ pub async fn open_settings_window(app: AppHandle, section: Option<String>) -> Ap
         .build()?;
     window.set_focus()?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn import_workspace(
+    state: State<'_, AppState>,
+    payload: String,
+) -> AppResult<ImportSummary> {
+    let import: WorkspaceImport = serde_json::from_str(&payload)
+        .map_err(|error| AppError::invalid(format!("invalid workspace file: {error}")))?;
+    if import.format != "nexus-irc-workspace" {
+        return Err(AppError::invalid("not a Nexus IRC workspace file"));
+    }
+    if import.version != 1 {
+        return Err(AppError::invalid(format!(
+            "unsupported workspace version: {}",
+            import.version
+        )));
+    }
+
+    let mut server_ids = state
+        .storage
+        .list_servers()
+        .await?
+        .into_iter()
+        .map(|server| server.id)
+        .collect::<HashSet<_>>();
+    for server in &import.servers {
+        if server.id.trim().is_empty() {
+            return Err(AppError::invalid(
+                "workspace contains a server without an id",
+            ));
+        }
+        if server.host.trim().is_empty() || server.nick.trim().is_empty() {
+            return Err(AppError::invalid(format!(
+                "server {} is missing host or nickname",
+                server.id
+            )));
+        }
+        server_ids.insert(server.id.clone());
+    }
+    for conversation in &import.conversations {
+        if conversation.id.trim().is_empty() || conversation.name.trim().is_empty() {
+            return Err(AppError::invalid(
+                "workspace contains a conversation without id or name",
+            ));
+        }
+        if !server_ids.contains(&conversation.server_id) {
+            return Err(AppError::invalid(format!(
+                "conversation {} references an unknown server",
+                conversation.id
+            )));
+        }
+    }
+
+    let mut server_count = 0;
+    for server in &import.servers {
+        let mut server = server.clone();
+        server.has_nick_password = false;
+        server.has_server_password = false;
+        server.proxy_id = None;
+        state.storage.save_server(&server).await?;
+        server_count += 1;
+    }
+    let mut conversation_count = 0;
+    for conversation in &import.conversations {
+        let mut conversation = conversation.clone();
+        conversation.provider_id = None;
+        state.storage.save_conversation(&conversation).await?;
+        conversation_count += 1;
+    }
+
+    Ok(ImportSummary {
+        servers: server_count,
+        conversations: conversation_count,
+    })
 }

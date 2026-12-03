@@ -697,6 +697,34 @@ impl Storage {
         Ok(())
     }
 
+    pub async fn reorder_conversations(
+        &self,
+        server_id: &str,
+        ordered_ids: &[String],
+    ) -> AppResult<()> {
+        let mut tx = self.pool.begin().await?;
+        let now = now_ms();
+        for (index, conversation_id) in ordered_ids.iter().enumerate() {
+            let result = sqlx::query(
+                "UPDATE conversations SET sort_order = ?, updated_at = ?
+                 WHERE id = ? AND server_id = ?",
+            )
+            .bind(index as i64)
+            .bind(now)
+            .bind(conversation_id)
+            .bind(server_id)
+            .execute(&mut *tx)
+            .await?;
+            if result.rows_affected() == 0 {
+                return Err(AppError::not_found(format!(
+                    "conversation {conversation_id} does not belong to server {server_id}"
+                )));
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn insert_message(&self, message: &Message) -> AppResult<()> {
         if message.id.trim().is_empty() {
             return Err(AppError::invalid("message id is required"));

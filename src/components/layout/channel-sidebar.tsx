@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   CheckCheck,
@@ -28,6 +28,19 @@ interface ChannelSidebarProps {
 }
 
 type SectionKey = "favorites" | "channels" | "dms";
+type DropPosition = "before" | "after";
+
+interface DragState {
+  conversationId: string;
+  group: SectionKey;
+  serverId: string;
+}
+
+interface DropTarget {
+  conversationId: string;
+  group: SectionKey;
+  position: DropPosition;
+}
 
 function UnreadBadge({ conversation }: { conversation: Conversation }) {
   if (conversation.mentionCount > 0) {
@@ -127,23 +140,78 @@ function ChannelActions({ conversation }: { conversation: Conversation }) {
   );
 }
 
-function ChannelRow({ conversation }: { conversation: Conversation }) {
+function ChannelRow({
+  conversation,
+  group,
+  dragState,
+  dropTarget,
+  onSelect,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+}: {
+  conversation: Conversation;
+  group: SectionKey;
+  dragState: DragState | null;
+  dropTarget: DropTarget | null;
+  onSelect: (conversationId: string) => void;
+  onDragStart: (
+    event: React.DragEvent<HTMLDivElement>,
+    conversation: Conversation,
+    group: SectionKey,
+  ) => void;
+  onDragOver: (
+    event: React.DragEvent<HTMLDivElement>,
+    conversation: Conversation,
+    group: SectionKey,
+  ) => void;
+  onDrop: (
+    event: React.DragEvent<HTMLDivElement>,
+    conversation: Conversation,
+    group: SectionKey,
+  ) => void;
+  onDragEnd: () => void;
+}) {
   const activeConversationId = useChatStore((state) => state.activeConversationId);
-  const selectConversation = useChatStore((state) => state.selectConversation);
   const active = conversation.id === activeConversationId;
   const unread = conversation.unreadCount > 0 || conversation.mentionCount > 0;
+  const dragging = dragState?.conversationId === conversation.id;
+  const dropPosition =
+    dropTarget?.conversationId === conversation.id && dropTarget.group === group
+      ? dropTarget.position
+      : null;
 
   return (
     <div
-      className="channel-row group/row"
+      className={cn(
+        "channel-row group/row cursor-grab active:cursor-grabbing",
+        dragging && "opacity-40",
+      )}
       data-active={active}
       data-unread={unread}
+      data-dragging={dragging || undefined}
+      draggable
+      title="拖动排序"
+      onDragStart={(event) => onDragStart(event, conversation, group)}
+      onDragOver={(event) => onDragOver(event, conversation, group)}
+      onDrop={(event) => onDrop(event, conversation, group)}
+      onDragEnd={onDragEnd}
     >
+      {dropPosition ? (
+        <span
+          className={cn(
+            "pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-[var(--accent)] shadow-[0_0_0_1px_var(--bg-sidebar)]",
+            dropPosition === "before" ? "top-0" : "bottom-0",
+          )}
+          aria-hidden="true"
+        />
+      ) : null}
       <button
         type="button"
         className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
         aria-current={active ? "page" : undefined}
-        onClick={() => void selectConversation(conversation.id)}
+        onClick={() => onSelect(conversation.id)}
       >
         {conversation.kind === "dm" ? (
           <span className="relative shrink-0">
@@ -213,9 +281,16 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   const activeServerId = useChatStore((state) => state.activeServerId);
   const servers = useChatStore((state) => state.servers);
   const conversations = useChatStore((state) => state.conversations);
+  const selectConversation = useChatStore((state) => state.selectConversation);
+  const reorderConversations = useChatStore(
+    (state) => state.reorderConversations,
+  );
   const openSettings = useAppStore((state) => state.openSettings);
   const setJoinDialogOpen = useAppStore((state) => state.setJoinDialogOpen);
   const [query, setQuery] = useState("");
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const suppressSelection = useRef(false);
   const [sections, setSections] = useState<Record<SectionKey, boolean>>({
     favorites: true,
     channels: true,
@@ -264,6 +339,128 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   const toggleSection = (section: SectionKey) => {
     setSections((current) => ({ ...current, [section]: !current[section] }));
   };
+
+  const resetDrag = () => {
+    setDragState(null);
+    setDropTarget(null);
+    window.setTimeout(() => {
+      suppressSelection.current = false;
+    }, 50);
+  };
+
+  const selectRow = (conversationId: string) => {
+    if (suppressSelection.current) return;
+    void selectConversation(conversationId);
+  };
+
+  const handleDragStart = (
+    event: React.DragEvent<HTMLDivElement>,
+    conversation: Conversation,
+    group: SectionKey,
+  ) => {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", conversation.id);
+    suppressSelection.current = true;
+    setDragState({
+      conversationId: conversation.id,
+      group,
+      serverId: conversation.serverId,
+    });
+    setDropTarget(null);
+  };
+
+  const handleDragOver = (
+    event: React.DragEvent<HTMLDivElement>,
+    conversation: Conversation,
+    group: SectionKey,
+  ) => {
+    if (
+      !dragState ||
+      dragState.group !== group ||
+      dragState.serverId !== conversation.serverId ||
+      dragState.conversationId === conversation.id
+    ) {
+      setDropTarget(null);
+      return;
+    }
+
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const position: DropPosition =
+      event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+    setDropTarget((current) =>
+      current?.conversationId === conversation.id &&
+      current.group === group &&
+      current.position === position
+        ? current
+        : { conversationId: conversation.id, group, position },
+    );
+  };
+
+  const handleDrop = (
+    event: React.DragEvent<HTMLDivElement>,
+    conversation: Conversation,
+    group: SectionKey,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (
+      !dragState ||
+      dragState.group !== group ||
+      dragState.serverId !== conversation.serverId ||
+      dragState.conversationId === conversation.id
+    ) {
+      resetDrag();
+      return;
+    }
+
+    const groupConversations =
+      group === "favorites" ? favorites : group === "channels" ? channels : dms;
+    const currentIds = groupConversations.map((entry) => entry.id);
+    const reorderedIds = currentIds.filter(
+      (conversationId) => conversationId !== dragState.conversationId,
+    );
+    const targetIndex = reorderedIds.indexOf(conversation.id);
+    if (targetIndex === -1) {
+      resetDrag();
+      return;
+    }
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const position: DropPosition =
+      event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+    reorderedIds.splice(
+      position === "after" ? targetIndex + 1 : targetIndex,
+      0,
+      dragState.conversationId,
+    );
+
+    const movedIds = new Set(currentIds);
+    let cursor = 0;
+    const fullOrder = serverConversations.map((entry) =>
+      movedIds.has(entry.id) ? reorderedIds[cursor++] : entry.id,
+    );
+
+    void reorderConversations(dragState.serverId, fullOrder);
+    resetDrag();
+  };
+
+  const renderConversation = (conversation: Conversation, group: SectionKey) => (
+    <ChannelRow
+      key={`${group}-${conversation.id}`}
+      conversation={conversation}
+      group={group}
+      dragState={dragState}
+      dropTarget={dropTarget}
+      onSelect={selectRow}
+      onDragStart={handleDragStart}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+      onDragEnd={resetDrag}
+    />
+  );
 
   return (
     <aside
@@ -354,7 +551,16 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
         </label>
       </div>
 
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+      <div
+        className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3"
+        onDragLeave={(event) => {
+          const nextTarget = event.relatedTarget;
+          if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) {
+            return;
+          }
+          setDropTarget(null);
+        }}
+      >
         {favorites.length > 0 ? (
           <SidebarSection
             title="收藏"
@@ -362,9 +568,9 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
             open={normalizedQuery ? true : sections.favorites}
             onToggle={() => toggleSection("favorites")}
           >
-            {favorites.map((conversation) => (
-              <ChannelRow key={`favorite-${conversation.id}`} conversation={conversation} />
-            ))}
+            {favorites.map((conversation) =>
+              renderConversation(conversation, "favorites"),
+            )}
           </SidebarSection>
         ) : null}
 
@@ -375,9 +581,9 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           onToggle={() => toggleSection("channels")}
         >
           {channels.length > 0 ? (
-            channels.map((conversation) => (
-              <ChannelRow key={conversation.id} conversation={conversation} />
-            ))
+            channels.map((conversation) =>
+              renderConversation(conversation, "channels"),
+            )
           ) : (
             <div className="px-2 py-3 text-[11.5px] text-[var(--text-tertiary)]">
               {normalizedQuery ? "没有匹配的频道" : "尚未加入其他频道"}
@@ -392,9 +598,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           onToggle={() => toggleSection("dms")}
         >
           {dms.length > 0 ? (
-            dms.map((conversation) => (
-              <ChannelRow key={conversation.id} conversation={conversation} />
-            ))
+            dms.map((conversation) => renderConversation(conversation, "dms"))
           ) : (
             <div className="px-2 py-3 text-[11.5px] text-[var(--text-tertiary)]">
               {normalizedQuery ? "没有匹配的私信" : "暂无私信"}

@@ -22,6 +22,7 @@ import type {
   ProviderInput,
   ProxyConfig,
   ProxyInput,
+  ImportSummary,
   SearchHit,
   SendMessageRequest,
   ServerConfig,
@@ -46,9 +47,24 @@ export async function getBootstrap(): Promise<Bootstrap> {
   return invoke<Bootstrap>("bootstrap");
 }
 
+export async function reorderConversations(
+  serverId: string,
+  orderedIds: string[],
+): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("reorder_conversations", { serverId, orderedIds });
+}
+
 export async function openSettingsWindow(section?: string): Promise<void> {
   if (isDemoMode()) return;
   await invoke("open_settings_window", { section: section ?? null });
+}
+
+export async function importWorkspace(payload: string): Promise<ImportSummary> {
+  if (isDemoMode()) {
+    return { servers: 0, conversations: 0 };
+  }
+  return invoke<ImportSummary>("import_workspace", { payload });
 }
 
 export async function listMessages(

@@ -13,6 +13,11 @@ import type {
   TranslationView,
 } from "@/types/ipc";
 
+export interface UnreadAnchor {
+  messageId: string;
+  timestamp: number;
+}
+
 interface ChatState {
   servers: ServerView[];
   conversations: Conversation[];
@@ -25,6 +30,8 @@ interface ChatState {
   activeServerId: string | null;
   activeConversationId: string | null;
   lastConversationByServer: Record<string, string>;
+  unreadAnchorByConversation: Record<string, UnreadAnchor>;
+  unreadJumpTargetByConversation: Record<string, UnreadAnchor>;
   loading: boolean;
   initializing: boolean;
   initialized: boolean;
@@ -32,6 +39,7 @@ interface ChatState {
   loadingOlder: boolean;
   error: string | null;
   initialize: () => Promise<void>;
+  reload: () => Promise<void>;
   selectConversation: (conversationId: string) => Promise<void>;
   selectServer: (serverId: string) => Promise<void>;
   openDirectMessage: (nick: string) => Promise<void>;
@@ -45,6 +53,8 @@ interface ChatState {
   setDisplayMode: (conversationId: string, mode: Conversation["displayMode"]) => void;
   toggleFavorite: (conversationId: string) => void;
   toggleTranslation: (conversationId: string) => void;
+  clearUnreadAnchor: (conversationId: string) => void;
+  reorderConversations: (serverId: string, orderedIds: string[]) => Promise<void>;
   updateConnection: (status: ConnectionStatus) => void;
   updateServerConfig: (server: ServerConfig) => void;
   appendMessage: (message: Message) => void;
@@ -143,6 +153,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   activeServerId: null,
   activeConversationId: null,
   lastConversationByServer: {},
+  unreadAnchorByConversation: {},
+  unreadJumpTargetByConversation: {},
   loading: true,
   initializing: false,
   initialized: false,
@@ -217,23 +229,40 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
   },
 
+  reload: async () => {
+    set({ initialized: false, initializing: false, loading: true, error: null });
+    await get().initialize();
+  },
+
   selectConversation: async (conversationId) => {
     const conversation = get().conversations.find((entry) => entry.id === conversationId);
     if (!conversation) return;
 
-    set((state) => ({
-      activeConversationId: conversationId,
-      activeServerId: conversation.serverId,
-      lastConversationByServer: {
-        ...state.lastConversationByServer,
-        [conversation.serverId]: conversationId,
-      },
-      conversations: state.conversations.map((entry) =>
-        entry.id === conversationId
-          ? { ...entry, unreadCount: 0, mentionCount: 0 }
-          : entry,
-      ),
-    }));
+    set((state) => {
+      const anchor = state.unreadAnchorByConversation[conversationId];
+      const unreadAnchorByConversation = { ...state.unreadAnchorByConversation };
+      delete unreadAnchorByConversation[conversationId];
+      const unreadJumpTargetByConversation = {
+        ...state.unreadJumpTargetByConversation,
+      };
+      if (anchor) unreadJumpTargetByConversation[conversationId] = anchor;
+
+      return {
+        activeConversationId: conversationId,
+        activeServerId: conversation.serverId,
+        lastConversationByServer: {
+          ...state.lastConversationByServer,
+          [conversation.serverId]: conversationId,
+        },
+        unreadAnchorByConversation,
+        unreadJumpTargetByConversation,
+        conversations: state.conversations.map((entry) =>
+          entry.id === conversationId
+            ? { ...entry, unreadCount: 0, mentionCount: 0 }
+            : entry,
+        ),
+      };
+    });
 
     get().markServerRead(conversation.serverId);
     await get().ensureMessages(conversationId);
@@ -688,6 +717,55 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       });
   },
 
+  clearUnreadAnchor: (conversationId) => {
+    set((state) => {
+      const unreadAnchorByConversation = { ...state.unreadAnchorByConversation };
+      const unreadJumpTargetByConversation = {
+        ...state.unreadJumpTargetByConversation,
+      };
+      delete unreadAnchorByConversation[conversationId];
+      delete unreadJumpTargetByConversation[conversationId];
+      return { unreadAnchorByConversation, unreadJumpTargetByConversation };
+    });
+  },
+
+  reorderConversations: async (serverId, orderedIds) => {
+    const state = get();
+    const scoped = state.conversations.filter(
+      (conversation) => conversation.serverId === serverId,
+    );
+    if (scoped.length === 0) return;
+
+    const byId = new Map(scoped.map((conversation) => [conversation.id, conversation]));
+    const seen = new Set<string>();
+    const normalized = orderedIds.filter((id) => {
+      if (!byId.has(id) || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    if (normalized.length === 0) return;
+
+    const remaining = scoped
+      .filter((conversation) => !seen.has(conversation.id))
+      .sort((first, second) => first.sortOrder - second.sortOrder)
+      .map((conversation) => conversation.id);
+    const finalOrder = [...normalized, ...remaining];
+    const rankById = new Map(finalOrder.map((id, index) => [id, index]));
+
+    set((current) => ({
+      conversations: current.conversations.map((conversation) => {
+        const sortOrder = rankById.get(conversation.id);
+        return sortOrder === undefined ? conversation : { ...conversation, sortOrder };
+      }),
+    }));
+
+    try {
+      await api.reorderConversations(serverId, finalOrder);
+    } catch (error) {
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    }
+  },
+
   updateConnection: (status) => {
     set((state) => ({
       servers: state.servers.map((server) =>
@@ -731,6 +809,19 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         ownNick.length > 0 &&
         message.content.toLocaleLowerCase().includes(ownNick);
       const increment = countable && !active;
+      const previousAnchor = state.unreadAnchorByConversation[message.conversationId!];
+      const unreadAnchorByConversation =
+        increment &&
+        countable &&
+        (!previousAnchor || message.timestamp < previousAnchor.timestamp)
+          ? {
+              ...state.unreadAnchorByConversation,
+              [message.conversationId!]: {
+                messageId: message.id,
+                timestamp: message.timestamp,
+              },
+            }
+          : state.unreadAnchorByConversation;
 
       const conversations = increment
         ? state.conversations.map((entry) =>
@@ -771,6 +862,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         },
         conversations,
         servers,
+        unreadAnchorByConversation,
       };
     });
   },

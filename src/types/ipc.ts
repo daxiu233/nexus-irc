@@ -225,6 +225,11 @@ export interface Bootstrap {
   preferences: Preferences;
 }
 
+export interface ImportSummary {
+  servers: number;
+  conversations: number;
+}
+
 export interface DraftTranslationRequest {
   text: string;
   sourceLang: string | null;
