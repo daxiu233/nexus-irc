@@ -1791,10 +1791,21 @@ impl SessionRuntime {
         let sender = sender_info(message);
         let sender_nick = sender.as_ref().map(|sender| sender.nick);
         let tags = TagMap::from_message(message);
-        let conversation = self.conversation_for_target(ctx, target, sender_nick);
         let is_own = sender_nick.is_some_and(|nick| {
             ctx.isupport.normalize_name(nick) == ctx.isupport.normalize_name(&ctx.nick)
         });
+        let to_channel = ctx
+            .isupport
+            .is_channel(strip_status_prefix(&ctx.isupport, target));
+        let to_us = ctx.isupport.normalize_name(target) == ctx.isupport.normalize_name(&ctx.nick);
+        // Server notices (no nick prefix) and notices addressed to `*`/`AUTH`
+        // or anything other than us (e.g. before registration) belong to the
+        // server buffer, not to a private conversation named after the target.
+        let conversation = if !to_channel && (sender_nick.is_none() || (!is_own && !to_us)) {
+            None
+        } else {
+            self.conversation_for_target(ctx, target, sender_nick)
+        };
         let is_history = tags
             .batch()
             .is_some_and(|reference| ctx.batches.is_chathistory(reference));

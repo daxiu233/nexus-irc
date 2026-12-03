@@ -804,6 +804,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn server_notices_do_not_create_private_conversations() {
+        let (_directory, storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        for line in [
+            ":irc.mock.test NOTICE * :*** Looking up your hostname...",
+            ":irc.mock.test NOTICE AUTH :*** Checking Ident",
+            ":irc.mock.test NOTICE tester :server says hi",
+            ":NickServ!NickServ@services.mock NOTICE tester :This nickname is registered",
+        ] {
+            inject.send(line.to_string()).expect("inject notice");
+        }
+        let service = wait_for_message(
+            &mut event_rx,
+            "This nickname is registered",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("service notice");
+        assert!(service.conversation_id.is_some());
+
+        // Persistence is asynchronous; wait for the NickServ row, then check
+        // that it is the only private conversation.
+        let names = timeout(Duration::from_secs(5), async {
+            loop {
+                let names: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM conversations WHERE kind = 'dm' ORDER BY name",
+                )
+                .fetch_all(storage.pool())
+                .await
+                .expect("dm names");
+                if names.iter().any(|name| name == "NickServ") {
+                    return names;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("NickServ conversation persisted");
+        assert_eq!(names, vec!["NickServ".to_string()]);
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
     async fn echo_without_msgid_does_not_duplicate_own_message() {
         let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
             connect_mock(256).await;
