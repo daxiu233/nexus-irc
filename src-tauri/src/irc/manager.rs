@@ -65,6 +65,9 @@ impl IrcManager {
 
         let connector = self.connector_for(&config).await?;
         let status = StatusSink::new(config.id.clone(), self.events.clone());
+        // Set before spawning: the session task owns the status from here on,
+        // and setting it afterwards could overwrite an early Error/Disconnected.
+        status.set(ConnectionState::Connecting, None);
         let handle = SessionHandle::spawn(
             config.clone(),
             Arc::clone(&self.storage),
@@ -90,7 +93,6 @@ impl IrcManager {
             handle.stop().await;
             return Ok(());
         }
-        status.set(ConnectionState::Connecting, None);
         Ok(())
     }
 
