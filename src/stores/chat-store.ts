@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
+import { mergeMessageSegments } from "@/lib/message-segments";
 import type {
   Conversation,
   ConnectionStatus,
@@ -344,10 +345,12 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       set((state) => {
         const existing = state.messagesByConversation[conversationId] ?? [];
         const known = new Set(existing.map((message) => message.id));
-        const merged = [
-          ...page.messages.filter((message) => !known.has(message.id)),
-          ...existing,
-        ].sort((a, b) => a.timestamp - b.timestamp);
+        const merged = mergeMessageSegments(
+          [
+            ...page.messages.filter((message) => !known.has(message.id)),
+            ...existing,
+          ].sort((a, b) => a.timestamp - b.timestamp),
+        );
         return {
           messagesByConversation: {
             ...state.messagesByConversation,
@@ -395,7 +398,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         return {
           messagesByConversation: {
             ...current.messagesByConversation,
-            [conversationId]: [...older, ...currentMessages],
+            [conversationId]: mergeMessageSegments([
+              ...older,
+              ...currentMessages,
+            ]),
           },
           hasMoreByConversation: {
             ...current.hasMoreByConversation,
@@ -858,7 +864,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return {
         messagesByConversation: {
           ...state.messagesByConversation,
-          [message.conversationId!]: [...existing, message],
+          [message.conversationId!]: mergeMessageSegments([...existing, message]),
         },
         conversations,
         servers,

@@ -10,6 +10,7 @@
 - Editable global shortcuts with conflict detection and reset.
 - Settings opens in a separate native WebviewWindow.
 - Workspace import, unread jump, and drag reordering for channels/DMs.
+- Long IRC messages are segmented on the wire and merged in the UI.
 - Light, dark, and system themes; command palette; onboarding; settings.
 - Native notification service for mentions and direct messages, with Dock unread badge.
 - GitHub Actions CI and unsigned `.app` bundling.

@@ -13,9 +13,10 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 - 已实现可自定义全局快捷键，带冲突检测和恢复默认。
 - 设置中心使用独立原生 `WebviewWindow`，主窗口保持聊天状态。
 - 支持工作区配置导入、未读消息跳转、频道/私信拖拽排序。
+- 长消息按 IRC 512 字节限制分段发送，客户端 UI 自动合并为一条显示。
 - 已接入 macOS 原生通知（提及/私信）和 Dock 未读徽标。
 - 已连接 Libera.Chat 的 `#libera` / `#python` 做过原生窗口验收。
-- 测试：Rust 66 项、前端 19 项通过；`pnpm build` 与 `cargo test` 通过。
+- 测试：Rust 66 项、前端 22 项通过；`pnpm build` 与 `cargo test` 通过。
 
 ## 截图
 
@@ -49,7 +50,6 @@ pnpm tauri build --bundles app,dmg  # 产出 macOS .app 和 DMG
 ## 已知缺口
 
 - DMG 目前未签名/未公证；正式分发需要 Apple Developer 凭据，步骤见 `docs/RELEASE.md`。
-- 长消息分段会按多个消息行持久化；UI 分组尚未实现。
 
 ## 文档
 

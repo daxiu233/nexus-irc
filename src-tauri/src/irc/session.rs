@@ -941,9 +941,14 @@ impl SessionRuntime {
         };
         let target_key = ctx.isupport.normalize_name(target);
 
-        for chunk in chunks {
+        let total_chunks = chunks.len();
+        let segment_id = (total_chunks > 1).then(|| Uuid::now_v7().to_string());
+        for (index, chunk) in chunks.into_iter().enumerate() {
             let line = format!("PRIVMSG {target} :{chunk}");
             validate_outbound_line(&line)?;
+            let segment_msgid = segment_id
+                .as_ref()
+                .map(|id| format!("nexus-seg:{id}:{index}:{total_chunks}"));
             let mut message = self.build_message(
                 Some(conversation.id.clone()),
                 None,
@@ -951,7 +956,7 @@ impl SessionRuntime {
                 chunk.clone(),
                 None,
                 now_ms(),
-                None,
+                segment_msgid,
                 true,
                 false,
             );
