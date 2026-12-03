@@ -61,6 +61,17 @@ export interface ProxyConfig {
   enabled: boolean;
 }
 
+export type ProxyKind = "socks5" | "http_connect";
+
+export interface ProxyInput {
+  id: string | null;
+  kind: ProxyKind;
+  host: string;
+  port: number;
+  username: string | null;
+  enabled: boolean;
+}
+
 export interface ServerConfig {
   id: string;
   name: string;

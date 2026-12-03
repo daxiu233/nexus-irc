@@ -21,6 +21,7 @@ import {
   SettingsSelect,
 } from "@/components/settings/settings-controls";
 import { Switch } from "@/components/ui/switch";
+import { ProxySettings } from "@/components/settings/proxy-settings";
 import { displayModeLabel, languageLabel } from "@/lib/provider";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -388,9 +389,7 @@ export function NetworksSettings() {
         />
       </SettingsGroup>
 
-      <SettingsHint>
-        服务器编辑、证书选择和代理配置将在 Phase 1 后端接口完成后接入；当前添加网络使用引导流程。
-      </SettingsHint>
+      <ProxySettings />
     </div>
   );
 }

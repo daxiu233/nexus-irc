@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::events::EventBus;
+use crate::irc::connection::{Connector, DirectConnector, ProxyConnector};
 use crate::irc::session::SessionHandle;
 use crate::irc::status::StatusSink;
 use crate::models::{ConnectionState, ConnectionStatus, ServerConfig};
@@ -62,6 +63,7 @@ impl IrcManager {
                 .remove(&config.id);
         }
 
+        let connector = self.connector_for(&config).await?;
         let status = StatusSink::new(config.id.clone(), self.events.clone());
         let handle = SessionHandle::spawn(
             config.clone(),
@@ -69,6 +71,7 @@ impl IrcManager {
             Arc::clone(&self.credentials),
             self.events.clone(),
             Arc::clone(&status),
+            connector,
         );
 
         let duplicate = {
@@ -89,6 +92,41 @@ impl IrcManager {
         }
         status.set(ConnectionState::Connecting, None);
         Ok(())
+    }
+
+    async fn connector_for(&self, config: &ServerConfig) -> AppResult<Arc<dyn Connector>> {
+        let Some(proxy_id) = config
+            .proxy_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|proxy_id| !proxy_id.is_empty())
+        else {
+            return Ok(Arc::new(DirectConnector));
+        };
+
+        let record = self
+            .storage
+            .get_proxy_record(proxy_id)
+            .await?
+            .ok_or_else(|| AppError::not_found(format!("proxy {proxy_id} was not found")))?;
+        if !record.config.enabled {
+            return Err(AppError::new(
+                "proxy_unavailable",
+                format!("proxy {proxy_id} is disabled"),
+            ));
+        }
+
+        let password = match record.secret_ref() {
+            Some(secret_ref) => Some(self.credentials.get(secret_ref).await?.ok_or_else(|| {
+                AppError::new(
+                    "proxy_credentials_error",
+                    format!("proxy {proxy_id} password is not available in the Keychain"),
+                )
+            })?),
+            None => None,
+        };
+
+        Ok(Arc::new(ProxyConnector::new(record.config, password)))
     }
 
     pub async fn disconnect(&self, server_id: &str) -> AppResult<()> {
@@ -217,13 +255,17 @@ mod tests {
     use super::*;
     use crate::events::AppEvent;
     use crate::models::{
-        AuthMethod, ConnectionState, Message as ChatMessage, MessageKind, ServerConfig,
+        AuthMethod, ConnectionState, Message as ChatMessage, MessageKind, ProxyConfig, ServerConfig,
     };
     use crate::security::MemorySecretStore;
     use crate::storage::Storage;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
-    use tokio::net::TcpListener;
+    use tokio::io::{
+        AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter, copy_bidirectional,
+    };
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{broadcast, mpsc};
     use tokio::time::timeout;
 
@@ -316,6 +358,67 @@ mod tests {
         });
 
         (port, line_rx, inject_tx, task)
+    }
+
+    async fn start_http_connect_proxy() -> (
+        u16,
+        mpsc::UnboundedReceiver<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind mock HTTP proxy");
+        let port = listener.local_addr().expect("proxy address").port();
+        let (request_tx, request_rx) = mpsc::unbounded_channel();
+
+        let task = tokio::spawn(async move {
+            let Ok((mut client, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            let header_end = loop {
+                let Ok(read) = client.read(&mut buffer).await else {
+                    return;
+                };
+                if read == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(position) = request.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    break position + 4;
+                }
+            };
+            let header = String::from_utf8_lossy(&request[..header_end]).to_string();
+            let authority = header
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_string();
+            let _ = request_tx.send(header);
+
+            let Ok(mut upstream) = TcpStream::connect(&authority).await else {
+                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+                return;
+            };
+            if client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+            if header_end < request.len()
+                && upstream.write_all(&request[header_end..]).await.is_err()
+            {
+                return;
+            }
+            let _ = copy_bidirectional(&mut client, &mut upstream).await;
+        });
+
+        (port, request_rx, task)
     }
 
     async fn recv_until(
@@ -518,6 +621,72 @@ mod tests {
         );
 
         manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn registers_through_stored_http_connect_proxy_with_keychain_password() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (irc_port, mut client_lines, _inject, mock_task) = start_mock_server().await;
+        let (proxy_port, mut proxy_requests, proxy_task) = start_http_connect_proxy().await;
+
+        let proxy = ProxyConfig {
+            id: "proxy-1".to_string(),
+            kind: "http_connect".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: proxy_port,
+            username: Some("proxy-user".to_string()),
+            has_password: true,
+            enabled: true,
+        };
+        storage.save_proxy(&proxy).await.expect("save proxy");
+        let secret_key = ["proxy", "proxy-1", "password"].join("/");
+        let credentials = Arc::new(MemorySecretStore::new());
+        credentials
+            .set(&secret_key, "proxy-pass")
+            .await
+            .expect("store proxy password");
+
+        let mut config = test_config(irc_port);
+        config.proxy_id = Some("proxy-1".to_string());
+        storage.save_server(&config).await.expect("save server");
+
+        let storage = Arc::new(storage);
+        let events = EventBus::new(256);
+        let mut event_rx = events.subscribe();
+        let manager = IrcManager::new(storage, credentials, events);
+        manager
+            .connect(config)
+            .await
+            .expect("connect through proxy");
+
+        let request = timeout(Duration::from_secs(5), proxy_requests.recv())
+            .await
+            .expect("proxy request timed out")
+            .expect("proxy request");
+        assert!(
+            request.starts_with(&format!("CONNECT 127.0.0.1:{irc_port} HTTP/1.1\r\n")),
+            "{request}"
+        );
+        let expected_auth = BASE64_STANDARD.encode("proxy-user:proxy-pass");
+        assert!(request.contains(&format!("Proxy-Authorization: Basic {expected_auth}\r\n")));
+
+        recv_until(&mut client_lines, "CAP REQ", Duration::from_secs(5)).await;
+        recv_until(&mut client_lines, "CAP END", Duration::from_secs(5)).await;
+        assert!(
+            wait_for_status(
+                &mut event_rx,
+                ConnectionState::Connected,
+                Duration::from_secs(5)
+            )
+            .await
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        proxy_task.abort();
         mock_task.abort();
     }
 }

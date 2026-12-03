@@ -1,3 +1,4 @@
+use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -120,6 +121,46 @@ pub struct ProxyConfig {
     pub username: Option<String>,
     pub has_password: bool,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyInput {
+    pub id: Option<String>,
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub enabled: bool,
+}
+
+impl ProxyInput {
+    pub fn validate(&self) -> AppResult<()> {
+        validate_proxy_fields(&self.kind, &self.host, self.port)
+    }
+}
+
+pub fn validate_proxy_fields(kind: &str, host: &str, port: u16) -> AppResult<()> {
+    if !matches!(kind.trim(), "socks5" | "http_connect") {
+        return Err(AppError::invalid(
+            "proxy kind must be socks5 or http_connect",
+        ));
+    }
+    if host.trim().is_empty() {
+        return Err(AppError::invalid("proxy host is required"));
+    }
+    if host
+        .chars()
+        .any(|character| character.is_whitespace() || matches!(character, '\r' | '\n' | '\0'))
+    {
+        return Err(AppError::invalid(
+            "proxy host contains an invalid character",
+        ));
+    }
+    if port == 0 {
+        return Err(AppError::invalid("proxy port must be greater than zero"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -453,4 +494,57 @@ pub struct TranslationResult {
 
 pub fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proxy_input(kind: &str, host: &str, port: u16) -> ProxyInput {
+        ProxyInput {
+            id: None,
+            kind: kind.to_string(),
+            host: host.to_string(),
+            port,
+            username: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn proxy_input_accepts_supported_kinds() {
+        proxy_input("socks5", "127.0.0.1", 1080)
+            .validate()
+            .expect("socks5 proxy");
+        proxy_input("http_connect", "proxy.example.test", 8080)
+            .validate()
+            .expect("http connect proxy");
+    }
+
+    #[test]
+    fn proxy_input_rejects_invalid_values() {
+        assert_eq!(
+            proxy_input("http", "127.0.0.1", 8080)
+                .validate()
+                .expect_err("unsupported kind")
+                .code,
+            "invalid_request"
+        );
+        assert!(proxy_input("socks5", "   ", 1080).validate().is_err());
+        assert!(
+            proxy_input("socks5", "proxy host", 1080)
+                .validate()
+                .is_err()
+        );
+        assert!(proxy_input("socks5", "127.0.0.1", 0).validate().is_err());
+    }
+
+    #[test]
+    fn proxy_input_uses_camel_case_fields() {
+        let json = serde_json::to_value(proxy_input("socks5", "127.0.0.1", 1080))
+            .expect("serialize proxy input");
+        assert_eq!(json["kind"], "socks5");
+        assert!(json.get("username").is_some());
+        assert_eq!(json["port"], 1080);
+    }
 }

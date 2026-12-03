@@ -8,6 +8,7 @@ import type {
   Message,
   ProviderConfig,
   ProviderHealth,
+  ServerConfig,
   ServerView,
   TranslationView,
 } from "@/types/ipc";
@@ -45,6 +46,7 @@ interface ChatState {
   toggleFavorite: (conversationId: string) => void;
   toggleTranslation: (conversationId: string) => void;
   updateConnection: (status: ConnectionStatus) => void;
+  updateServerConfig: (server: ServerConfig) => void;
   appendMessage: (message: Message) => void;
   updateTranslation: (messageId: string, translation: TranslationView) => void;
   upsertConversation: (conversation: Conversation) => void;
@@ -692,6 +694,14 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         server.config.id === status.serverId
           ? { ...server, status }
           : server,
+      ),
+    }));
+  },
+
+  updateServerConfig: (server) => {
+    set((state) => ({
+      servers: state.servers.map((entry) =>
+        entry.config.id === server.id ? { ...entry, config: server } : entry,
       ),
     }));
   },

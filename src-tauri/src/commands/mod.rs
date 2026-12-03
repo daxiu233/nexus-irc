@@ -2,8 +2,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     Bootstrap, ConnectionStatus, Conversation, DraftTranslationRequest, JoinPartRequest, Member,
     MessagePage, Preferences, ProviderConfig, ProviderHealth, ProviderHealthStatus, ProviderInput,
-    ProviderSecretInput, SearchHit, SendMessageRequest, ServerConfig, ServerView,
-    TranslateMessageRequest, TranslationResult, TranslationView,
+    ProviderSecretInput, ProxyConfig, ProxyInput, SearchHit, SendMessageRequest, ServerConfig,
+    ServerView, TranslateMessageRequest, TranslationResult, TranslationView,
 };
 use crate::state::AppState;
 use std::collections::HashMap;
@@ -111,6 +111,70 @@ pub async fn delete_server(state: State<'_, AppState>, server_id: String) -> App
             .await;
     }
     state.storage.delete_server(&server_id).await
+}
+
+#[tauri::command]
+pub async fn list_proxies(state: State<'_, AppState>) -> AppResult<Vec<ProxyConfig>> {
+    state.storage.list_proxies().await
+}
+
+#[tauri::command]
+pub async fn save_proxy(state: State<'_, AppState>, input: ProxyInput) -> AppResult<ProxyConfig> {
+    input.validate()?;
+
+    let id = input
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+    let existing = state.storage.get_proxy_record(&id).await?;
+    let username = input
+        .username
+        .map(|username| username.trim().to_string())
+        .filter(|username| !username.is_empty());
+    let proxy = ProxyConfig {
+        id,
+        kind: input.kind.trim().to_string(),
+        host: input.host.trim().to_string(),
+        port: input.port,
+        username,
+        has_password: existing
+            .as_ref()
+            .is_some_and(|record| record.config.has_password),
+        enabled: input.enabled,
+    };
+    state.storage.save_proxy(&proxy).await
+}
+
+#[tauri::command]
+pub async fn delete_proxy(state: State<'_, AppState>, proxy_id: String) -> AppResult<()> {
+    if state.storage.get_proxy(&proxy_id).await?.is_none() {
+        return Err(AppError::not_found("proxy not found"));
+    }
+    let _ = state
+        .credentials
+        .delete(&format!("proxy/{proxy_id}/password"))
+        .await;
+    state.storage.delete_proxy(&proxy_id).await
+}
+
+#[tauri::command]
+pub async fn set_proxy_secret(
+    state: State<'_, AppState>,
+    proxy_id: String,
+    secret: String,
+) -> AppResult<()> {
+    if state.storage.get_proxy(&proxy_id).await?.is_none() {
+        return Err(AppError::not_found("proxy not found"));
+    }
+    let key = format!("proxy/{proxy_id}/password");
+    state.credentials.set(&key, &secret).await?;
+    state
+        .storage
+        .set_proxy_secret_ref(&proxy_id, Some(&key))
+        .await
 }
 
 #[tauri::command]

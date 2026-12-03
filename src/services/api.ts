@@ -20,6 +20,8 @@ import type {
   ProviderConfig,
   ProviderHealth,
   ProviderInput,
+  ProxyConfig,
+  ProxyInput,
   SearchHit,
   SendMessageRequest,
   ServerConfig,
@@ -125,6 +127,41 @@ export async function setServerSecret(
 ): Promise<void> {
   if (isDemoMode()) return;
   await invoke("set_server_secret", { serverId, kind, secret });
+}
+
+export async function updateServer(server: ServerConfig): Promise<ServerConfig> {
+  if (isDemoMode()) return structuredClone(server);
+  return invoke<ServerConfig>("update_server", { server });
+}
+
+export async function listProxies(): Promise<ProxyConfig[]> {
+  if (isDemoMode()) return [];
+  return invoke<ProxyConfig[]>("list_proxies");
+}
+
+export async function saveProxy(input: ProxyInput): Promise<ProxyConfig> {
+  if (isDemoMode()) {
+    return {
+      id: input.id ?? `proxy-${Date.now()}`,
+      kind: input.kind,
+      host: input.host,
+      port: input.port,
+      username: input.username,
+      hasPassword: false,
+      enabled: input.enabled,
+    };
+  }
+  return invoke<ProxyConfig>("save_proxy", { input });
+}
+
+export async function deleteProxy(proxyId: string): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("delete_proxy", { proxyId });
+}
+
+export async function setProxySecret(proxyId: string, secret: string): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("set_proxy_secret", { proxyId, secret });
 }
 
 export async function translateMessage(

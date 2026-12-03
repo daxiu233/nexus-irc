@@ -1,8 +1,8 @@
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AuthMethod, Conversation, ConversationKind, DisplayMode, Member, Message, MessageKind,
-    MessagePage, Preferences, ProviderCapabilities, ProviderConfig, ProviderKind, SearchHit,
-    ServerConfig, TranslationStatus, TranslationView, now_ms,
+    MessagePage, Preferences, ProviderCapabilities, ProviderConfig, ProviderKind, ProxyConfig,
+    SearchHit, ServerConfig, TranslationStatus, TranslationView, now_ms, validate_proxy_fields,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -65,6 +65,18 @@ pub struct ServerSecretRefs {
     pub server_password: Option<String>,
     pub nick_password: Option<String>,
     pub sasl_password: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxyRecord {
+    pub config: ProxyConfig,
+    pub password_secret_ref: Option<String>,
+}
+
+impl ProxyRecord {
+    pub fn secret_ref(&self) -> Option<&str> {
+        self.password_secret_ref.as_deref()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -381,6 +393,116 @@ impl Storage {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    pub async fn list_proxies(&self) -> AppResult<Vec<ProxyConfig>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT id, kind, host, port, username, password_secret_ref, enabled
+            FROM proxy_configs
+            ORDER BY host COLLATE NOCASE, port, id
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_proxy).collect()
+    }
+
+    pub async fn get_proxy(&self, id: &str) -> AppResult<Option<ProxyConfig>> {
+        Ok(self.get_proxy_record(id).await?.map(|record| record.config))
+    }
+
+    pub async fn get_proxy_record(&self, id: &str) -> AppResult<Option<ProxyRecord>> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, kind, host, port, username, password_secret_ref, enabled
+            FROM proxy_configs
+            WHERE id = ?
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_proxy_record).transpose()
+    }
+
+    pub async fn save_proxy(&self, proxy: &ProxyConfig) -> AppResult<ProxyConfig> {
+        if proxy.id.trim().is_empty() {
+            return Err(AppError::invalid("proxy id is required"));
+        }
+        validate_proxy_fields(&proxy.kind, &proxy.host, proxy.port)?;
+
+        let existing_secret_ref = self.proxy_secret_ref_optional(&proxy.id).await?;
+        let password_secret_ref = existing_secret_ref.or_else(|| {
+            proxy
+                .has_password
+                .then(|| format!("proxy/{}/password", proxy.id))
+        });
+
+        sqlx::query(
+            r#"
+            INSERT INTO proxy_configs (
+                id, kind, host, port, username, password_secret_ref, enabled
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                host = excluded.host,
+                port = excluded.port,
+                username = excluded.username,
+                password_secret_ref = coalesce(
+                    proxy_configs.password_secret_ref,
+                    excluded.password_secret_ref
+                ),
+                enabled = excluded.enabled
+            "#,
+        )
+        .bind(&proxy.id)
+        .bind(proxy.kind.trim())
+        .bind(proxy.host.trim())
+        .bind(i64::from(proxy.port))
+        .bind(&proxy.username)
+        .bind(password_secret_ref)
+        .bind(i64::from(proxy.enabled))
+        .execute(&self.pool)
+        .await?;
+
+        self.get_proxy(&proxy.id)
+            .await?
+            .ok_or_else(|| AppError::internal("proxy disappeared after save"))
+    }
+
+    pub async fn delete_proxy(&self, id: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM proxy_configs WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_proxy_secret_ref(
+        &self,
+        proxy_id: &str,
+        secret_ref: Option<&str>,
+    ) -> AppResult<()> {
+        let result = sqlx::query("UPDATE proxy_configs SET password_secret_ref = ? WHERE id = ?")
+            .bind(secret_ref)
+            .bind(proxy_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("proxy not found"));
+        }
+        Ok(())
+    }
+
+    async fn proxy_secret_ref_optional(&self, id: &str) -> AppResult<Option<String>> {
+        let row: Option<Option<String>> =
+            sqlx::query_scalar("SELECT password_secret_ref FROM proxy_configs WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.flatten())
     }
 
     pub async fn server_secret_refs(&self, id: &str) -> AppResult<ServerSecretRefs> {
@@ -1229,6 +1351,28 @@ fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
     })
 }
 
+fn row_to_proxy_record(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyRecord> {
+    let password_secret_ref: Option<String> = row.try_get("password_secret_ref")?;
+    let has_password = password_secret_ref.as_deref().is_some();
+    let port: i64 = row.try_get("port")?;
+    Ok(ProxyRecord {
+        config: ProxyConfig {
+            id: row.try_get("id")?,
+            kind: row.try_get("kind")?,
+            host: row.try_get("host")?,
+            port: port.try_into().unwrap_or(0),
+            username: row.try_get("username")?,
+            has_password,
+            enabled: row.try_get::<i64, _>("enabled")? != 0,
+        },
+        password_secret_ref,
+    })
+}
+
+fn row_to_proxy(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyConfig> {
+    row_to_proxy_record(row).map(|record| record.config)
+}
+
 fn row_to_conversation(row: &sqlx::sqlite::SqliteRow) -> AppResult<Conversation> {
     let kind: String = row.try_get("kind")?;
     let display_mode: String = row.try_get("display_mode")?;
@@ -1553,6 +1697,18 @@ mod tests {
         }
     }
 
+    fn sample_proxy(id: &str) -> ProxyConfig {
+        ProxyConfig {
+            id: id.to_string(),
+            kind: "socks5".to_string(),
+            host: "proxy.example.test".to_string(),
+            port: 1080,
+            username: Some("proxy-user".to_string()),
+            has_password: true,
+            enabled: true,
+        }
+    }
+
     fn sample_conversation(server_id: &str, provider_id: Option<&str>) -> Conversation {
         Conversation {
             id: "conversation-1".to_string(),
@@ -1716,6 +1872,91 @@ mod tests {
             .expect("provider");
         assert!(!loaded.has_secret);
         assert_eq!(loaded.name, "Updated provider");
+    }
+
+    #[tokio::test]
+    async fn proxies_crud_secret_refs_and_server_detach_on_delete() {
+        let (_directory, storage) = test_storage().await;
+        let saved = storage
+            .save_proxy(&sample_proxy("proxy-1"))
+            .await
+            .expect("save proxy");
+        assert!(saved.has_password);
+        assert_eq!(saved.username.as_deref(), Some("proxy-user"));
+
+        let record = storage
+            .get_proxy_record("proxy-1")
+            .await
+            .expect("get proxy record")
+            .expect("proxy record");
+        let expected_secret_ref = ["proxy", "proxy-1", "password"].join("/");
+        assert_eq!(
+            record.password_secret_ref.as_deref(),
+            Some(expected_secret_ref.as_str())
+        );
+        assert_eq!(storage.list_proxies().await.expect("list proxies").len(), 1);
+
+        let mut updated = saved.clone();
+        updated.host = "proxy2.example.test".to_string();
+        updated.port = 1081;
+        updated.has_password = false;
+        let updated = storage.save_proxy(&updated).await.expect("update proxy");
+        assert!(
+            updated.has_password,
+            "existing secret ref must be preserved"
+        );
+        assert_eq!(updated.host, "proxy2.example.test");
+
+        let mut server = sample_server("server-1");
+        server.proxy_id = Some("proxy-1".to_string());
+        storage.save_server(&server).await.expect("save server");
+        assert_eq!(
+            storage
+                .get_server("server-1")
+                .await
+                .expect("get server")
+                .expect("server")
+                .proxy_id
+                .as_deref(),
+            Some("proxy-1")
+        );
+
+        storage
+            .set_proxy_secret_ref("proxy-1", None)
+            .await
+            .expect("clear proxy secret");
+        assert!(
+            !storage
+                .get_proxy("proxy-1")
+                .await
+                .expect("get proxy")
+                .expect("proxy")
+                .has_password
+        );
+        assert!(
+            storage
+                .set_proxy_secret_ref("missing-proxy", Some("proxy/missing/password"))
+                .await
+                .is_err()
+        );
+
+        storage.delete_proxy("proxy-1").await.expect("delete proxy");
+        assert!(
+            storage
+                .get_proxy("proxy-1")
+                .await
+                .expect("get deleted proxy")
+                .is_none()
+        );
+        assert!(
+            storage
+                .get_server("server-1")
+                .await
+                .expect("get server")
+                .expect("server")
+                .proxy_id
+                .is_none()
+        );
     }
 
     #[tokio::test]

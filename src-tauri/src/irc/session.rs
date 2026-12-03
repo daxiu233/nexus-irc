@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::events::{AppEvent, EventBus};
 use crate::irc::cap::CapNegotiator;
 use crate::irc::codec::{IrcLineCodec, MAX_OUTBOUND_LINE_BYTES};
-use crate::irc::connection::{BoxedStream, Connector, DirectConnector};
+use crate::irc::connection::{BoxedStream, Connector, establish_stream};
 use crate::irc::message_split::{privmsg_payload_limit, split_message};
 use crate::irc::parser::{TagMap, cap_frame, ctcp_action, parse_ctcp, parse_line, sender_info};
 use crate::irc::persistence::{SessionPersistence, StoragePersistence};
@@ -79,6 +79,7 @@ impl SessionHandle {
         credentials: Arc<dyn SecretStore>,
         events: EventBus,
         status: Arc<StatusSink>,
+        connector: Arc<dyn Connector>,
     ) -> Arc<Self> {
         let (command_tx, command_rx) = mpsc::channel(OUT_QUEUE_CAPACITY);
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -86,7 +87,8 @@ impl SessionHandle {
         let task_status = Arc::clone(&status);
         let task = tokio::spawn(async move {
             let runtime =
-                SessionRuntime::new(config, storage, credentials, events, task_status).await;
+                SessionRuntime::new(config, storage, credentials, events, task_status, connector)
+                    .await;
             runtime.run(command_rx, stop_rx).await;
         });
 
@@ -421,6 +423,7 @@ impl SessionRuntime {
         credentials: Arc<dyn SecretStore>,
         events: EventBus,
         status: Arc<StatusSink>,
+        connector: Arc<dyn Connector>,
     ) -> Self {
         let persistence: Arc<dyn SessionPersistence> =
             Arc::new(StoragePersistence::new(Arc::clone(&storage)));
@@ -434,7 +437,7 @@ impl SessionRuntime {
             credentials,
             events,
             status,
-            connector: Arc::new(DirectConnector),
+            connector,
             conversations: HashMap::new(),
             channel_index: HashMap::new(),
             dm_index: HashMap::new(),
@@ -518,7 +521,7 @@ impl SessionRuntime {
                     self.status.set(ConnectionState::Disconnected, None);
                     break;
                 }
-                result = self.connector.connect(&self.config) => result,
+                result = establish_stream(&self.config, self.connector.as_ref()) => result,
             };
             let stream = match connection {
                 Ok(stream) => stream,
