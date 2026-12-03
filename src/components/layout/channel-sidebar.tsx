@@ -22,6 +22,7 @@ import { cn } from "@/lib/cn";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Conversation } from "@/types/ipc";
+import { isImeComposing } from "@/lib/composer";
 
 interface ChannelSidebarProps {
   width: number;
@@ -528,6 +529,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
             placeholder="筛选频道"
             aria-label="筛选频道与私信"
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Escape") {
                 event.stopPropagation();
                 setQuery("");

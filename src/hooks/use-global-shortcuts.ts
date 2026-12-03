@@ -2,12 +2,15 @@ import { useEffect } from "react";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { matchesShortcut } from "@/lib/shortcuts";
+import { isImeComposing } from "@/lib/composer";
 
 export function useGlobalShortcuts(): void {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const app = useAppStore.getState();
       if (app.shortcutRecording) return;
+      // Keys pressed while an IME is composing belong to the IME.
+      if (isImeComposing(event)) return;
       const chat = useChatStore.getState();
 
       if (event.key === "Escape") {

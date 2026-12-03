@@ -1,5 +1,26 @@
 import type { Member } from "@/types/ipc";
 
+export interface ImeKeyEvent {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean };
+}
+
+/**
+ * True while an input method (e.g. Chinese/Japanese IME) is composing text.
+ * Enter/Esc/Tab/arrow keys then belong to the IME (committing, cancelling or
+ * picking a candidate) and must not trigger app behaviour. Safari/WebKit
+ * reports the commit keydown with keyCode 229 after compositionend fires.
+ */
+export function isImeComposing(event: ImeKeyEvent, composingFlag = false): boolean {
+  return (
+    composingFlag ||
+    event.isComposing === true ||
+    event.nativeEvent?.isComposing === true ||
+    event.keyCode === 229
+  );
+}
+
 export function shouldSendOnEnter(options: {
   key: string;
   shiftKey: boolean;

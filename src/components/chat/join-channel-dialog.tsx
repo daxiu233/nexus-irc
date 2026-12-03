@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Hash, Loader2, Plus, X } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
+import { isImeComposing } from "@/lib/composer";
 
 const SUGGESTIONS = ["#general", "#rust", "#linux", "#debian", "#python", "#security"];
 
@@ -90,6 +91,7 @@ export function JoinChannelDialog() {
                   value={channel}
                   onChange={(event) => setChannel(event.target.value)}
                   onKeyDown={(event) => {
+                    if (isImeComposing(event)) return;
                     if (event.key === "Enter") {
                       event.preventDefault();
                       void submit();

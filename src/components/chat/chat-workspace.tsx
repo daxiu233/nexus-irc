@@ -15,6 +15,7 @@ import { messageMatchesQuery } from "@/lib/message-grouping";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Message } from "@/types/ipc";
+import { isImeComposing } from "@/lib/composer";
 
 function LoadingWorkspace() {
   return (
@@ -274,7 +275,7 @@ export function ChatWorkspace() {
   useEffect(() => {
     if (!searchOpen) return;
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isImeComposing(event)) return;
       setSearchOpen(false);
       setSearchQuery("");
     };

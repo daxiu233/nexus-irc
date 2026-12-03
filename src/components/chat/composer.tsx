@@ -24,6 +24,7 @@ import {
   getNextHistoryEntry,
   getPreviousHistoryEntry,
   getSlashCommandQuery,
+  isImeComposing,
   needsDraftTranslation,
   shouldSendOnEnter,
 } from "@/lib/composer";
@@ -309,6 +310,9 @@ export function Composer({ conversation }: ComposerProps) {
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // While an IME is composing, Enter/Esc/Tab/arrows belong to the IME.
+    if (isImeComposing(event, composingRef.current)) return;
+
     if (event.key === "Escape") {
       if (previewOpen) {
         event.stopPropagation();
@@ -367,9 +371,6 @@ export function Composer({ conversation }: ComposerProps) {
     });
 
     if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
-      if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
-        return;
-      }
       if (showCommands) {
         event.preventDefault();
         applyCommand(commandIndex);
@@ -525,7 +526,20 @@ export function Composer({ conversation }: ComposerProps) {
                 aria-label="可编辑的译文"
                 rows={2}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
+                  if (isImeComposing(event)) return;
+                  const modEnter =
+                    event.key === "Enter" &&
+                    (event.metaKey || event.ctrlKey) &&
+                    !event.shiftKey;
+                  const enter = shouldSendOnEnter({
+                    key: event.key,
+                    shiftKey: event.shiftKey,
+                    isComposing: false,
+                    nativeIsComposing: event.nativeEvent.isComposing,
+                    keyCode: event.keyCode,
+                    sendOnEnter,
+                  });
+                  if (modEnter || enter) {
                     event.preventDefault();
                     void sendTranslated();
                   }

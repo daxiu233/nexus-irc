@@ -20,6 +20,7 @@ import { cn } from "@/lib/cn";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Conversation, ServerView } from "@/types/ipc";
+import { isImeComposing } from "@/lib/composer";
 
 interface ChatHeaderProps {
   conversation: Conversation;
@@ -243,6 +244,7 @@ export function ChatHeader({
             className="h-full min-w-0 flex-1 border-0 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
             aria-label="搜索当前频道消息"
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Escape") {
                 event.stopPropagation();
                 onCloseSearch();
