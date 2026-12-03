@@ -716,6 +716,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn services_passwords_are_redacted_before_storage() {
+        let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        manager
+            .send_message("test-server", "NickServ", "IDENTIFY hunter2")
+            .await
+            .expect("send identify");
+        let local = wait_for_message(&mut event_rx, "IDENTIFY ********", Duration::from_secs(5))
+            .await
+            .expect("redacted local message");
+        assert!(local.raw_line.is_none());
+        let conversation_id = local.conversation_id.expect("conversation");
+        // The real line still goes to the server.
+        recv_until(
+            &mut client_lines,
+            "PRIVMSG NickServ :IDENTIFY hunter2",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        inject
+            .send("@msgid=echo-pw :tester!u@h PRIVMSG NickServ :IDENTIFY hunter2".to_string())
+            .expect("inject echo");
+        wait_for_server_msgid(
+            &storage,
+            &conversation_id,
+            "IDENTIFY ********",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("echo matched the redacted message");
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM messages
+             WHERE content LIKE '%hunter2%' OR raw_line LIKE '%hunter2%'",
+        )
+        .fetch_one(storage.pool())
+        .await
+        .expect("count leaks");
+        assert_eq!(leaked, 0);
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
     async fn sasl_configured_but_not_offered_does_not_register_unauthenticated() {
         let directory = tempfile::tempdir().expect("temp dir");
         let storage = Storage::connect(&directory.path().join("nexusirc.db"))

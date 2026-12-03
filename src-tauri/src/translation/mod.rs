@@ -158,7 +158,7 @@ impl TranslationService {
     }
 
     pub fn enqueue_message(&self, message: &Message, conversation: &Conversation) {
-        if !conversation.translation_enabled {
+        if !conversation.translation_enabled || filters::is_service_conversation(conversation) {
             return;
         }
         let target = target_for(conversation);
@@ -442,7 +442,9 @@ async fn run_worker(inner: Arc<TranslationInner>, mut receiver: mpsc::Receiver<T
 
 async fn process_job(inner: Arc<TranslationInner>, job: TranslationJob) -> AppResult<()> {
     let target = target_for(&job.conversation);
-    if !filters::should_auto_translate(&job.message, &target) {
+    if filters::is_service_conversation(&job.conversation)
+        || !filters::should_auto_translate(&job.message, &target)
+    {
         return Ok(());
     }
     let provider = match load_provider(&inner, job.conversation.provider_id.as_deref()).await {

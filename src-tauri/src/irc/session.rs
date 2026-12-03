@@ -998,6 +998,7 @@ impl SessionRuntime {
             );
             message.sender = Some(self.own_nick.clone());
             message.sender_user = Some(self.config.username.clone());
+            self.redact_service_secrets(&mut message);
             ctx.pending_echoes.push_back(PendingEcho {
                 target_key: target_key.clone(),
                 content: chunk,
@@ -1648,6 +1649,7 @@ impl SessionRuntime {
                 {
                     pending.server_msgid = Some(msgid.to_string());
                     pending.raw_line = Some(raw.to_string());
+                    self.redact_service_secrets(&mut pending);
                     self.persist(PersistJob::Message(pending));
                     ctx.remember_msgid(msgid);
                     return Ok(());
@@ -2489,7 +2491,31 @@ impl SessionRuntime {
         }
     }
 
-    fn publish_message(&self, message: ChatMessage) {
+    /// Strips passwords from services commands (`IDENTIFY`, `REGISTER`,
+    /// `SET PASSWORD`, ...) exchanged with a `*Serv` peer before the message
+    /// is stored, shown, or considered for translation.
+    fn redact_service_secrets(&self, message: &mut ChatMessage) {
+        let peer_is_service = message
+            .conversation_id
+            .as_deref()
+            .and_then(|id| self.conversations.get(id))
+            .is_some_and(crate::translation::filters::is_service_conversation)
+            || message
+                .sender
+                .as_deref()
+                .is_some_and(crate::translation::filters::is_service_nick);
+        if !peer_is_service {
+            return;
+        }
+        if let Some(redacted) = crate::translation::filters::redact_service_command(&message.content)
+        {
+            message.content = redacted;
+            message.raw_line = None;
+        }
+    }
+
+    fn publish_message(&self, mut message: ChatMessage) {
+        self.redact_service_secrets(&mut message);
         self.persist(PersistJob::Message(message.clone()));
         self.events.emit(AppEvent::MessageCreated { message });
     }
