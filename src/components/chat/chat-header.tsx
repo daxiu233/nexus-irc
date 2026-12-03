@@ -73,7 +73,7 @@ export function ChatHeader({
 
   return (
     <header className="chat-header">
-      <div className="flex h-[52px] items-center gap-3 px-4">
+      <div className="flex h-[var(--pane-header-height)] items-center gap-3 px-4">
         {conversation.kind === "dm" ? (
           <Avatar nick={conversation.name} size="sm" className="rounded-full" />
         ) : (

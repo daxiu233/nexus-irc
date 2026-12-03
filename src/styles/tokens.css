@@ -69,6 +69,9 @@
   --radius-pill: 999px;
 
   --titlebar-height: 48px;
+  /* Height of the first row of the sidebar, chat and member panel headers
+     (excluding the 1px separator) so the three separators line up. */
+  --pane-header-height: 52px;
   --network-rail-width: 68px;
   --message-padding-y: 7px;
   --message-font-size: 15px;

@@ -20,7 +20,7 @@ import { isImeComposing } from "@/lib/composer";
 function LoadingWorkspace() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" aria-busy="true" aria-label="正在加载工作区">
-      <div className="flex h-[47px] items-center gap-3 border-b border-[var(--border-subtle)] px-4">
+      <div className="flex h-[calc(var(--pane-header-height)+1px)] items-center gap-3 border-b border-[var(--border-subtle)] px-4">
         <span className="h-6 w-6 animate-pulse rounded-md bg-[var(--bg-hover)]" />
         <span className="h-3 w-32 animate-pulse rounded bg-[var(--bg-hover)]" />
         <span className="h-3 w-16 animate-pulse rounded bg-[var(--bg-hover)]" />

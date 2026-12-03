@@ -469,7 +469,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
       style={{ width, minWidth: width, maxWidth: width }}
       aria-label="频道与私信"
     >
-      <div className="flex h-[47px] flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-2.5">
+      <div className="flex h-[calc(var(--pane-header-height)+1px)] flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-2.5">
         <span
           className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[6px] bg-[var(--bg-elevated)] text-[9px] font-bold text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
           aria-hidden="true"

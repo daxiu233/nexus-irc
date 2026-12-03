@@ -59,7 +59,7 @@ export function MemberPanel({ width }: MemberPanelProps) {
       style={{ width, minWidth: width, maxWidth: width }}
       aria-label="频道成员"
     >
-      <div className="flex h-[52px] flex-none items-center gap-1 border-b border-[var(--border-subtle)] px-3">
+      <div className="flex h-[calc(var(--pane-header-height)+1px)] flex-none items-center gap-1 border-b border-[var(--border-subtle)] px-3">
         <div className="min-w-0 flex-1">
           <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">成员</div>
           <div className="text-[11px] text-[var(--text-tertiary)]">
