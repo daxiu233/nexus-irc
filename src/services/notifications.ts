@@ -1,0 +1,77 @@
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
+import { isTauri } from "@tauri-apps/api/core";
+import { useAppStore } from "@/stores/app-store";
+import { useChatStore } from "@/stores/chat-store";
+import type { Conversation, Message, ServerView } from "@/types/ipc";
+
+let permission: boolean | null = null;
+
+export function shouldNotify(
+  message: Message,
+  conversation: Conversation | undefined,
+  server: ServerView | undefined,
+  activeConversationId: string | null,
+  windowFocused: boolean,
+  notificationsEnabled: boolean,
+): boolean {
+  if (!notificationsEnabled || !conversation || !server || message.isOwn) return false;
+  if (!message.conversationId) return false;
+  if (activeConversationId === conversation.id && windowFocused) return false;
+
+  const ownNick = server.config.nick.toLocaleLowerCase();
+  const mentioned =
+    ownNick.length > 0 &&
+    message.content.toLocaleLowerCase().includes(ownNick);
+
+  return conversation.kind === "dm" || mentioned;
+}
+
+async function ensurePermission(): Promise<boolean> {
+  if (permission !== null) return permission;
+  permission = await isPermissionGranted();
+  if (!permission) {
+    permission = (await requestPermission()) === "granted";
+  }
+  return permission;
+}
+
+export async function notifyForMessage(message: Message): Promise<void> {
+  if (!isTauri()) return;
+
+  const chat = useChatStore.getState();
+  const app = useAppStore.getState();
+  const conversation = chat.conversations.find(
+    (entry) => entry.id === message.conversationId,
+  );
+  const server = chat.servers.find(
+    (entry) => entry.config.id === message.serverId,
+  );
+
+  const focused = typeof document !== "undefined" && document.hasFocus();
+  if (
+    !shouldNotify(
+      message,
+      conversation,
+      server,
+      chat.activeConversationId,
+      focused,
+      app.notificationsEnabled,
+    )
+  ) {
+    return;
+  }
+
+  if (!(await ensurePermission())) return;
+
+  const sender = message.sender ?? "有人";
+  const title =
+    conversation?.kind === "dm"
+      ? `${sender} 私信`
+      : `${conversation?.name ?? "IRC"} · ${sender}`;
+  const body = message.content.replace(/\s+/g, " ").slice(0, 180);
+  sendNotification({ title, body });
+}

@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isDesktopRuntime } from "@/services/api";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppStore } from "@/stores/app-store";
+import { notifyForMessage } from "@/services/notifications";
 import type {
   ConnectionStatus,
   Conversation,
@@ -52,6 +53,7 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
   unlisteners.push(
     await listen<Message>("irc://message", ({ payload }) => {
       useChatStore.getState().appendMessage(payload);
+      void notifyForMessage(payload);
     }),
   );
 

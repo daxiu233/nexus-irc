@@ -10,7 +10,7 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 - 已实现真实 IRC 连接：TLS、CAP/SASL 状态机、JOIN、PRIVMSG、成员列表、自动重连。
 - 已实现 SQLite 历史、双语消息、六个翻译 Provider 适配器、Keychain 凭据。
 - 已连接 Libera.Chat 的 `#libera` / `#python` 做过原生窗口验收。
-- 测试：Rust 54 项、前端 11 项通过；`pnpm build` 与 `cargo test` 通过。
+- 测试：Rust 54 项、前端 14 项通过；`pnpm build` 与 `cargo test` 通过。
 
 ## 截图
 
@@ -24,11 +24,14 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 
 ```bash
 ./scripts/dev.sh                 # 启动 Tauri 原生开发窗口
-pnpm tauri build --bundles app   # 产出 macOS .app
+pnpm tauri build --bundles app,dmg  # 产出 macOS .app 和 DMG
 ./scripts/check.sh               # typecheck + 前端测试 + Rust 测试
 ```
 
-构建产物：`src-tauri/target/release/bundle/macos/Nexus IRC.app`
+构建产物：
+
+- `src-tauri/target/release/bundle/macos/Nexus IRC.app`
+- `src-tauri/target/release/bundle/dmg/Nexus IRC_0.1.0_aarch64.dmg`
 
 ## 核心方向
 
@@ -40,7 +43,8 @@ pnpm tauri build --bundles app   # 产出 macOS .app
 
 ## 已知缺口
 
-- 系统通知、代理、快捷键重绑定、独立设置窗口、DMG 签名/公证仍在后续阶段。
+- 代理、快捷键重绑定、独立设置窗口仍在后续阶段。
+- DMG 目前未签名/未公证；正式分发需要 Apple Developer 凭据，步骤见 `docs/RELEASE.md`。
 - 长消息分段会按多个消息行持久化；UI 分组尚未实现。
 
 ## 文档
@@ -49,7 +53,13 @@ pnpm tauri build --bundles app   # 产出 macOS .app
 - [UI/UX 规范](docs/UI_UX_SPEC.md)
 - [分阶段开发计划](docs/CODEX_PLAN.md)
 - [Phase 0 技术架构与调研](docs/PHASE_0_ARCHITECTURE.md)
+- [构建与发布说明](docs/RELEASE.md)
 
 ## 许可证
 
-计划采用 **MIT OR Apache-2.0** 双许可证。第三方依赖的许可证与声明将在发布前整理到 `THIRD_PARTY_NOTICES.md`。
+采用 **MIT OR Apache-2.0** 双许可证（二选一）：
+
+- [MIT License](LICENSE-MIT)
+- [Apache License 2.0](LICENSE-APACHE)
+
+第三方依赖的许可证与声明将在发布前整理到 `THIRD_PARTY_NOTICES.md`。

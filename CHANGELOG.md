@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0
+
+- Initial native macOS Tauri 2 application shell.
+- Real IRC connection with TLS, CAP/SASL, multi-server supervision, reconnect, and member tracking.
+- SQLite message history, FTS5 search foundation, and Keychain-backed credentials.
+- Bilingual message UI with six translation provider adapters.
+- Light, dark, and system themes; command palette; onboarding; settings.
+- Native notification service for mentions and direct messages.
+- GitHub Actions CI and unsigned `.app` bundling.
