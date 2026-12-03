@@ -85,6 +85,16 @@ interface ChatState {
   markServerRead: (serverId: string) => void;
 }
 
+/** Id prefix for DMs opened locally before the backend knows about them. */
+export const LOCAL_DM_PREFIX = "local-dm:";
+
+/** RFC 1459 case folding, which IRC servers use for nick/channel keys. */
+export function ircLower(value: string): string {
+  return value.toLowerCase().replace(/[[\]\\~]/g, (char) =>
+    char === "[" ? "{" : char === "]" ? "}" : char === "\\" ? "|" : "^",
+  );
+}
+
 function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error && typeof error === "object" && "message" in error) {
@@ -285,34 +295,35 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     set({ activeServerId: serverId, activeConversationId: null });
   },
 
-  openDirectMessage: async (nick) => {
+  openDirectMessage: async (nick, serverIdOverride) => {
     const state = get();
+    const target = nick.trim();
+    if (!target) return;
+    const serverId =
+      serverIdOverride ?? state.activeServerId ?? state.servers[0]?.config.id;
+    if (!serverId) return;
+    const key = ircLower(target);
     const existing = state.conversations.find(
       (conversation) =>
         conversation.kind === "dm" &&
-        conversation.nameKey === nick.toLocaleLowerCase(),
+        conversation.serverId === serverId &&
+        ircLower(conversation.nameKey || conversation.name) === key,
     );
     if (existing) {
       await state.selectConversation(existing.id);
       return;
     }
 
-    if (!api.isDemoMode()) {
-      useAppStore
-        .getState()
-        .pushToast("收到该用户的消息后，私信会话会自动出现在这里");
-      return;
-    }
-
-    const serverId = state.activeServerId ?? state.servers[0]?.config.id;
-    if (!serverId) return;
+    // Create the DM locally so the user can start it without waiting for the
+    // peer. The backend assigns the real id once the first message goes out;
+    // upsertConversation then swaps this placeholder for it.
     const app = useAppStore.getState();
     const dm: Conversation = {
-      id: `${serverId}-dm-${nick.toLocaleLowerCase()}-${Date.now()}`,
+      id: `${LOCAL_DM_PREFIX}${serverId}:${key}`,
       serverId,
       kind: "dm",
-      name: nick,
-      nameKey: nick.toLocaleLowerCase(),
+      name: target,
+      nameKey: key,
       topic: null,
       isJoined: true,
       isFavorite: false,
@@ -452,7 +463,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             (entry) => entry.id === get().activeConversationId,
           );
           // Never fall through to the previous channel if the DM did not open.
-          if (opened?.kind !== "dm" || opened.nameKey !== command.nick.toLocaleLowerCase()) {
+          if (opened?.kind !== "dm" || ircLower(opened.nameKey || opened.name) !== ircLower(command.nick)) {
             return false;
           }
           if (!command.text) return true;
@@ -711,6 +722,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           : conversation,
       ),
     }));
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
     void api
       .setConversationTranslation({
         conversationId,
@@ -746,6 +758,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           : conversation,
       ),
     }));
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
     void api
       .setConversationTranslation({
         conversationId,
@@ -926,6 +939,45 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   upsertConversation: (conversation) => {
     set((state) => {
       const exists = state.conversations.some((entry) => entry.id === conversation.id);
+      const placeholder =
+        !exists && conversation.kind === "dm"
+          ? state.conversations.find(
+              (entry) =>
+                entry.id.startsWith(LOCAL_DM_PREFIX) &&
+                entry.serverId === conversation.serverId &&
+                entry.nameKey === ircLower(conversation.nameKey || conversation.name),
+            )
+          : undefined;
+      if (placeholder) {
+        const moveKey = <T,>(record: Record<string, T>): Record<string, T> => {
+          if (!(placeholder.id in record)) return record;
+          const next = { ...record };
+          const value = next[placeholder.id];
+          delete next[placeholder.id];
+          if (!(conversation.id in next)) next[conversation.id] = value;
+          return next;
+        };
+        const messagesLoaded = { ...state.messagesLoaded };
+        delete messagesLoaded[placeholder.id];
+        return {
+          conversations: state.conversations.map((entry) =>
+            entry.id === placeholder.id ? conversation : entry,
+          ),
+          messagesByConversation: moveKey(state.messagesByConversation),
+          membersByConversation: moveKey(state.membersByConversation),
+          messagesLoaded,
+          activeConversationId:
+            state.activeConversationId === placeholder.id
+              ? conversation.id
+              : state.activeConversationId,
+          lastConversationByServer: Object.fromEntries(
+            Object.entries(state.lastConversationByServer).map(([server, id]) => [
+              server,
+              id === placeholder.id ? conversation.id : id,
+            ]),
+          ),
+        };
+      }
       return {
         conversations: exists
           ? state.conversations.map((entry) =>
@@ -980,6 +1032,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       "contextEnabled" in patch;
     if (!translationChanged) return;
 
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
     void api
       .setConversationTranslation({
         conversationId,

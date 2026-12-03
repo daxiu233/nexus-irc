@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { useChatStore } from "@/stores/chat-store";
+import { LOCAL_DM_PREFIX, useChatStore } from "@/stores/chat-store";
 import type { Conversation, Message } from "@/types/ipc";
 
 function makeConversation(id: string, sortOrder: number): Conversation {
@@ -104,5 +104,34 @@ describe("chat store conversation ordering", () => {
       .sort((first, second) => first.sortOrder - second.sortOrder)
       .map((conversation) => conversation.id);
     expect(ordered).toEqual(["third", "first", "second"]);
+  });
+});
+
+describe("chat store direct messages", () => {
+  it("opens a local DM and swaps it for the backend conversation", async () => {
+    useChatStore.setState({ conversations: [makeConversation("active", 0)] });
+
+    await useChatStore.getState().openDirectMessage("Bob[away]");
+    const state = useChatStore.getState();
+    const local = state.conversations.find((entry) => entry.kind === "dm");
+    expect(local?.id.startsWith(LOCAL_DM_PREFIX)).toBe(true);
+    expect(state.activeConversationId).toBe(local?.id);
+
+    // Opening again reuses the same conversation (RFC 1459 case folding).
+    await useChatStore.getState().openDirectMessage("bob{AWAY}");
+    expect(
+      useChatStore.getState().conversations.filter((entry) => entry.kind === "dm"),
+    ).toHaveLength(1);
+
+    useChatStore.getState().upsertConversation({
+      ...makeConversation("real-dm", 5),
+      kind: "dm",
+      name: "Bob[away]",
+      nameKey: "bob{away}",
+    });
+    const after = useChatStore.getState();
+    expect(after.conversations.filter((entry) => entry.kind === "dm").map((entry) => entry.id))
+      .toEqual(["real-dm"]);
+    expect(after.activeConversationId).toBe("real-dm");
   });
 });
