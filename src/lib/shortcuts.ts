@@ -9,6 +9,8 @@ export type ShortcutAction =
 
 export interface ShortcutEvent {
   key: string;
+  /** Physical key (e.g. "KeyF"); used when Option/Alt alters `key` on macOS. */
+  code?: string;
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
@@ -83,19 +85,56 @@ const MODIFIER_KEYS = new Set([
   "CapsLock",
 ]);
 
+export type ShortcutPlatform = "mac" | "other";
+
+export function detectPlatform(): ShortcutPlatform {
+  if (typeof navigator === "undefined") return "other";
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform || nav.platform || nav.userAgent || "";
+  return /mac|iphone|ipad|ipod/i.test(platform) ? "mac" : "other";
+}
+
+/**
+ * The primary modifier ("Mod"): ⌘ on macOS, Ctrl elsewhere. On macOS Ctrl is
+ * left alone because Ctrl+B/F/K etc. are Emacs-style text editing keys.
+ */
+export function hasModKey(
+  event: Pick<ShortcutEvent, "metaKey" | "ctrlKey">,
+  platform: ShortcutPlatform = detectPlatform(),
+): boolean {
+  return platform === "mac" ? event.metaKey && !event.ctrlKey : event.ctrlKey;
+}
+
+/**
+ * The logical key for matching. With Alt/Option held macOS rewrites
+ * `event.key` (Option+F → "ƒ"), so fall back to the physical `code`.
+ */
+function eventKey(event: ShortcutEvent): string {
+  if (event.altKey && event.code) {
+    const letter = /^Key([A-Z])$/.exec(event.code);
+    if (letter) return letter[1];
+    const digit = /^Digit([0-9])$/.exec(event.code);
+    if (digit) return digit[1];
+  }
+  return normalizeKey(event.key);
+}
+
 function normalizeKey(key: string): string {
   if (key === " ") return "Space";
   if (key.length === 1) return key.toLocaleUpperCase();
   return key;
 }
 
-export function normalizeShortcut(event: ShortcutEvent): string | null {
+export function normalizeShortcut(
+  event: ShortcutEvent,
+  platform: ShortcutPlatform = detectPlatform(),
+): string | null {
   if (MODIFIER_KEYS.has(event.key)) return null;
   const modifiers: string[] = [];
-  if (event.metaKey || event.ctrlKey) modifiers.push("Mod");
+  if (hasModKey(event, platform)) modifiers.push("Mod");
   if (event.shiftKey) modifiers.push("Shift");
   if (event.altKey) modifiers.push("Alt");
-  modifiers.push(normalizeKey(event.key));
+  modifiers.push(eventKey(event));
   return modifiers.join("+");
 }
 
@@ -126,20 +165,26 @@ export function formatShortcut(binding: string): string[] {
   });
 }
 
-export function matchesShortcut(event: ShortcutEvent, binding: string): boolean {
+export function matchesShortcut(
+  event: ShortcutEvent,
+  binding: string,
+  platform: ShortcutPlatform = detectPlatform(),
+): boolean {
   const parts = binding.split("+");
   const key = parts.at(-1);
   if (!key) return false;
   const wantsMod = parts.includes("Mod");
   const wantsShift = parts.includes("Shift");
   const wantsAlt = parts.includes("Alt");
-  const hasMod = event.metaKey || event.ctrlKey;
+  const hasMod = hasModKey(event, platform);
+  // On macOS a Ctrl-chord is never an app shortcut (it is text editing).
+  if (platform === "mac" && event.ctrlKey) return false;
 
   return (
     hasMod === wantsMod &&
     event.shiftKey === wantsShift &&
     event.altKey === wantsAlt &&
-    normalizeKey(event.key) === key
+    eventKey(event) === key
   );
 }
 
