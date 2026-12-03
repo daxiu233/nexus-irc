@@ -31,7 +31,6 @@ use tokio_util::codec::Framed;
 use uuid::Uuid;
 
 const OUT_QUEUE_CAPACITY: usize = 256;
-const PERSIST_QUEUE_CAPACITY: usize = 2048;
 const CAP_LS_TIMEOUT: Duration = Duration::from_secs(15);
 const CAP_REQ_TIMEOUT: Duration = Duration::from_secs(10);
 const SASL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -422,14 +421,41 @@ enum ConnectionOutcome {
     Fatal(String),
 }
 
+/// Jobs on the reliable, ordered persistence path. Chat messages and the
+/// conversations they reference must never be dropped, so this queue is
+/// unbounded; member-list snapshots go through `PendingMembers` instead.
 enum PersistJob {
     Conversation(Conversation),
     Message(ChatMessage),
-    Members {
-        conversation_id: String,
-        members: Vec<Member>,
-    },
     Flush(oneshot::Sender<()>),
+}
+
+/// Latest member-list snapshot per conversation, waiting to be written.
+/// Repeated updates for the same channel (JOIN/PART floods) coalesce into a
+/// single `replace_members` write instead of queueing one per event.
+#[derive(Default)]
+struct PendingMembers {
+    snapshots: std::sync::Mutex<HashMap<String, Vec<Member>>>,
+    notify: tokio::sync::Notify,
+}
+
+impl PendingMembers {
+    fn set(&self, conversation_id: String, members: Vec<Member>) {
+        self.snapshots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(conversation_id, members);
+        self.notify.notify_one();
+    }
+
+    fn take_all(&self) -> HashMap<String, Vec<Member>> {
+        std::mem::take(
+            &mut *self
+                .snapshots
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
 }
 
 struct SessionRuntime {
@@ -445,8 +471,11 @@ struct SessionRuntime {
     dm_index: HashMap<String, String>,
     joined_channels: HashMap<String, String>,
     members: HashMap<String, MemberList>,
-    persist_tx: mpsc::Sender<PersistJob>,
-    persist_task: tokio::task::JoinHandle<()>,
+    persist_tx: mpsc::UnboundedSender<PersistJob>,
+    pending_members: Arc<PendingMembers>,
+    /// Not aborted on drop: once the runtime (and so `persist_tx`) is gone the
+    /// worker drains every queued message and exits on its own.
+    _persist_task: tokio::task::JoinHandle<()>,
     own_nick: String,
     backoff_attempt: u32,
     auth_failures: u32,
@@ -463,11 +492,13 @@ impl SessionRuntime {
     ) -> Self {
         let persistence: Arc<dyn SessionPersistence> =
             Arc::new(StoragePersistence::new(Arc::clone(&storage)));
-        let (persist_tx, persist_rx) = mpsc::channel(PERSIST_QUEUE_CAPACITY);
+        let (persist_tx, persist_rx) = mpsc::unbounded_channel();
+        let pending_members = Arc::new(PendingMembers::default());
         let persist_task = tokio::spawn(persistence_worker(
             Arc::clone(&persistence),
             events.clone(),
             persist_rx,
+            Arc::clone(&pending_members),
         ));
         let own_nick = config.nick.clone();
         let mut runtime = Self {
@@ -484,7 +515,8 @@ impl SessionRuntime {
             joined_channels: HashMap::new(),
             members: HashMap::new(),
             persist_tx,
-            persist_task,
+            pending_members,
+            _persist_task: persist_task,
             own_nick,
             backoff_attempt: 0,
             auth_failures: 0,
@@ -2409,10 +2441,7 @@ impl SessionRuntime {
             conversation_id: conversation.id.clone(),
             members: members.clone(),
         });
-        self.persist(PersistJob::Members {
-            conversation_id: conversation.id.clone(),
-            members,
-        });
+        self.pending_members.set(conversation.id.clone(), members);
     }
 
     fn clear_all_members(&mut self) {
@@ -2570,20 +2599,14 @@ impl SessionRuntime {
     }
 
     fn persist(&self, job: PersistJob) {
-        match self.persist_tx.try_send(job) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                tracing::warn!(server_id = %self.config.id, "IRC persistence queue is full");
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                tracing::debug!(server_id = %self.config.id, "IRC persistence worker stopped");
-            }
+        if self.persist_tx.send(job).is_err() {
+            tracing::debug!(server_id = %self.config.id, "IRC persistence worker stopped");
         }
     }
 
     async fn flush_persistence(&self) {
         let (tx, rx) = oneshot::channel();
-        if self.persist_tx.send(PersistJob::Flush(tx)).await.is_ok() {
+        if self.persist_tx.send(PersistJob::Flush(tx)).is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
         }
     }
@@ -2621,60 +2644,70 @@ impl SessionRuntime {
     }
 }
 
-impl Drop for SessionRuntime {
-    fn drop(&mut self) {
-        self.persist_task.abort();
-    }
-}
-
 async fn persistence_worker(
     persistence: Arc<dyn SessionPersistence>,
     events: EventBus,
-    mut receiver: mpsc::Receiver<PersistJob>,
+    mut receiver: mpsc::UnboundedReceiver<PersistJob>,
+    pending_members: Arc<PendingMembers>,
 ) {
-    while let Some(job) = receiver.recv().await {
-        match job {
-            PersistJob::Conversation(conversation) => {
-                // Only protocol fields are written; the returned row carries the
-                // user's current settings, so that is what the UI receives.
-                match persistence.save_conversation(&conversation).await {
-                    Ok(stored) => events.emit(AppEvent::ConversationUpdated {
-                        conversation: stored,
-                    }),
-                    Err(error) => tracing::warn!(
-                        %error,
-                        conversation_id = %conversation.id,
-                        "failed to persist IRC conversation"
-                    ),
+    loop {
+        // `biased`: ordered jobs first, so a channel's conversation row is
+        // always written before a member snapshot that references it.
+        tokio::select! {
+            biased;
+            job = receiver.recv() => {
+                let Some(job) = job else {
+                    write_pending_members(persistence.as_ref(), &pending_members).await;
+                    break;
+                };
+                match job {
+                    PersistJob::Conversation(conversation) => {
+                        // Only protocol fields are written; the returned row
+                        // carries the user's current settings for the UI.
+                        match persistence.save_conversation(&conversation).await {
+                            Ok(stored) => events.emit(AppEvent::ConversationUpdated {
+                                conversation: stored,
+                            }),
+                            Err(error) => tracing::warn!(
+                                %error,
+                                conversation_id = %conversation.id,
+                                "failed to persist IRC conversation"
+                            ),
+                        }
+                    }
+                    PersistJob::Message(message) => {
+                        if let Err(error) = persistence.insert_message(&message).await {
+                            tracing::debug!(
+                                %error,
+                                message_id = %message.id,
+                                "failed to persist IRC message"
+                            );
+                        }
+                    }
+                    PersistJob::Flush(reply) => {
+                        write_pending_members(persistence.as_ref(), &pending_members).await;
+                        let _ = reply.send(());
+                    }
                 }
             }
-            PersistJob::Message(message) => {
-                if let Err(error) = persistence.insert_message(&message).await {
-                    tracing::debug!(
-                        %error,
-                        message_id = %message.id,
-                        "failed to persist IRC message"
-                    );
-                }
+            _ = pending_members.notify.notified() => {
+                write_pending_members(persistence.as_ref(), &pending_members).await;
             }
-            PersistJob::Members {
-                conversation_id,
-                members,
-            } => {
-                if let Err(error) = persistence
-                    .replace_members(&conversation_id, &members)
-                    .await
-                {
-                    tracing::warn!(
-                        %error,
-                        conversation_id = %conversation_id,
-                        "failed to persist IRC members"
-                    );
-                }
-            }
-            PersistJob::Flush(reply) => {
-                let _ = reply.send(());
-            }
+        }
+    }
+}
+
+async fn write_pending_members(persistence: &dyn SessionPersistence, pending: &PendingMembers) {
+    for (conversation_id, members) in pending.take_all() {
+        if let Err(error) = persistence
+            .replace_members(&conversation_id, &members)
+            .await
+        {
+            tracing::warn!(
+                %error,
+                conversation_id = %conversation_id,
+                "failed to persist IRC members"
+            );
         }
     }
 }
