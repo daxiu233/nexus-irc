@@ -16,6 +16,7 @@ import { useDockBadge } from "@/hooks/use-dock-badge";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import { subscribeToBackendEvents } from "@/services/events";
 import { useSettingsSync } from "@/hooks/use-settings-sync";
+import { useFocusRead } from "@/hooks/use-focus-read";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -33,6 +34,7 @@ export default function App() {
   useDockBadge();
   useGlobalShortcuts();
   useSettingsSync();
+  useFocusRead();
 
   useEffect(() => {
     void useChatStore.getState().initialize();

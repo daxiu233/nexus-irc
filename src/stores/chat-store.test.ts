@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_DM_PREFIX, useChatStore } from "@/stores/chat-store";
 import type { Conversation, Message } from "@/types/ipc";
 
@@ -133,5 +133,22 @@ describe("chat store direct messages", () => {
     expect(after.conversations.filter((entry) => entry.kind === "dm").map((entry) => entry.id))
       .toEqual(["real-dm"]);
     expect(after.activeConversationId).toBe("real-dm");
+  });
+});
+
+describe("chat store focus read", () => {
+  it("clears the active conversation's unread state when focus returns", () => {
+    useChatStore.setState({ conversations: [makeConversation("active", 0)] });
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    useChatStore.getState().appendMessage(makeMessage("m1", "active", 1_000));
+    expect(useChatStore.getState().conversations[0].unreadCount).toBe(1);
+
+    hasFocus.mockReturnValue(true);
+    useChatStore.getState().markActiveConversationRead();
+    const state = useChatStore.getState();
+    expect(state.conversations[0].unreadCount).toBe(0);
+    expect(state.unreadAnchorByConversation.active).toBeUndefined();
+    expect(state.unreadJumpTargetByConversation.active?.messageId).toBe("m1");
+    hasFocus.mockRestore();
   });
 });

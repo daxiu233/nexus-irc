@@ -83,6 +83,8 @@ interface ChatState {
   removeProvider: (providerId: string) => void;
   addProvider: (provider: ProviderConfig) => void;
   markServerRead: (serverId: string) => void;
+  /** Clear unread state of the active conversation (e.g. when the window regains focus). */
+  markActiveConversationRead: () => void;
 }
 
 /** Id prefix for DMs opened locally before the backend knows about them. */
@@ -1099,6 +1101,34 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         provider,
       ],
     }));
+  },
+
+  markActiveConversationRead: () => {
+    const state = get();
+    const conversationId = state.activeConversationId;
+    if (!conversationId) return;
+    const conversation = state.conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    const anchor = state.unreadAnchorByConversation[conversationId];
+    if (!anchor && conversation.unreadCount === 0 && conversation.mentionCount === 0) return;
+
+    set((current) => {
+      const unreadAnchorByConversation = { ...current.unreadAnchorByConversation };
+      delete unreadAnchorByConversation[conversationId];
+      const unreadJumpTargetByConversation = anchor
+        ? { ...current.unreadJumpTargetByConversation, [conversationId]: anchor }
+        : current.unreadJumpTargetByConversation;
+      return {
+        unreadAnchorByConversation,
+        unreadJumpTargetByConversation,
+        conversations: current.conversations.map((entry) =>
+          entry.id === conversationId
+            ? { ...entry, unreadCount: 0, mentionCount: 0 }
+            : entry,
+        ),
+      };
+    });
+    get().markServerRead(conversation.serverId);
   },
 
   markServerRead: (serverId) => {
