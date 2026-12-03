@@ -56,6 +56,7 @@ export function Composer({ conversation }: ComposerProps) {
   const pushToast = useAppStore((state) => state.pushToast);
   const sendOnEnter = useAppStore((state) => state.sendOnEnter);
   const insertion = useAppStore((state) => state.composerInsertion);
+  const clearComposerInsertion = useAppStore((state) => state.clearComposerInsertion);
 
   const [text, setText] = useState("");
   const [caret, setCaret] = useState(0);
@@ -119,20 +120,24 @@ export function Composer({ conversation }: ComposerProps) {
 
   useEffect(() => {
     if (!insertion || insertion.id === insertionIdRef.current) return;
+    // Only consume quotes addressed to this conversation, and consume them
+    // exactly once so a remounted composer never re-inserts a stale quote.
+    if (insertion.conversationId !== conversation.id) return;
     insertionIdRef.current = insertion.id;
+    clearComposerInsertion(insertion.id);
     setText((current) => {
       const base = current.trimEnd();
       const quote = `> ${insertion.text}\n`;
       return base ? `${base}\n${quote}` : quote;
     });
-    const frame = window.requestAnimationFrame(() => {
+    // Not cancelled on cleanup: clearing the insertion re-runs this effect.
+    window.requestAnimationFrame(() => {
       const element = textareaRef.current;
       if (!element) return;
       element.focus();
       element.setSelectionRange(element.value.length, element.value.length);
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [insertion]);
+  }, [clearComposerInsertion, conversation.id, insertion]);
 
   const closePreview = useCallback(() => {
     setPreviewOpen(false);

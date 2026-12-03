@@ -307,7 +307,7 @@ export function ChatWorkspace() {
   const handleQuote = (message: Message) => {
     const sender = message.sender ?? "系统";
     const text = message.content.replace(/\s+/g, " ").slice(0, 400);
-    insertIntoComposer(`${sender}: ${text}`);
+    insertIntoComposer(conversation.id, `${sender}: ${text}`);
   };
 
   return (

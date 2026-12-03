@@ -70,7 +70,7 @@ interface AppState {
   onboardingStep: number;
   joinDialogOpen: boolean;
   toasts: Toast[];
-  composerInsertion: { id: number; text: string } | null;
+  composerInsertion: { id: number; conversationId: string; text: string } | null;
   conversationSearchRequest: { id: number; conversationId: string; query: string } | null;
   setTheme: (theme: Theme) => void;
   toggleTheme: () => void;
@@ -106,7 +106,8 @@ interface AppState {
   setJoinDialogOpen: (open: boolean) => void;
   pushToast: (message: string, tone?: Toast["tone"]) => void;
   dismissToast: (id: number) => void;
-  insertIntoComposer: (text: string) => void;
+  insertIntoComposer: (conversationId: string, text: string) => void;
+  clearComposerInsertion: (id?: number) => void;
   requestConversationSearch: (conversationId: string, query: string) => void;
 }
 
@@ -422,8 +423,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
   },
 
-  insertIntoComposer: (text) => {
-    set({ composerInsertion: { id: Date.now() + Math.random(), text } });
+  insertIntoComposer: (conversationId, text) => {
+    set({
+      composerInsertion: { id: Date.now() + Math.random(), conversationId, text },
+    });
+  },
+
+  clearComposerInsertion: (id) => {
+    set((state) =>
+      id === undefined || state.composerInsertion?.id === id
+        ? { composerInsertion: null }
+        : state,
+    );
   },
 
   requestConversationSearch: (conversationId, query) => {
