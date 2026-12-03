@@ -624,6 +624,97 @@ mod tests {
         mock_task.abort();
     }
 
+    async fn connect_mock(
+        event_capacity: usize,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Storage>,
+        IrcManager,
+        broadcast::Receiver<AppEvent>,
+        mpsc::UnboundedReceiver<String>,
+        mpsc::UnboundedSender<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (port, mut client_lines, inject, mock_task) = start_mock_server().await;
+        let config = test_config(port);
+        storage.save_server(&config).await.expect("save server");
+        let storage = Arc::new(storage);
+        let events = EventBus::new(event_capacity);
+        let mut event_rx = events.subscribe();
+        let manager = IrcManager::new(
+            Arc::clone(&storage),
+            Arc::new(MemorySecretStore::new()),
+            events,
+        );
+        manager.connect(config).await.expect("connect");
+        recv_until(&mut client_lines, "CAP END", Duration::from_secs(5)).await;
+        assert!(
+            wait_for_status(
+                &mut event_rx,
+                ConnectionState::Connected,
+                Duration::from_secs(5)
+            )
+            .await
+        );
+        (
+            directory,
+            storage,
+            manager,
+            event_rx,
+            client_lines,
+            inject,
+            mock_task,
+        )
+    }
+
+    #[tokio::test]
+    async fn nick_in_use_after_registration_keeps_session_and_nick() {
+        let (_directory, _storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        manager
+            .send_raw("test-server", "NICK taken")
+            .await
+            .expect("send nick");
+        recv_until(&mut client_lines, "NICK taken", Duration::from_secs(5)).await;
+        inject
+            .send(":mock 433 tester taken :Nickname is already in use".to_string())
+            .expect("inject 433");
+        let error = wait_for_message(
+            &mut event_rx,
+            "433 tester taken Nickname is already in use",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("433 surfaced as an error message");
+        assert_eq!(error.kind, MessageKind::Error);
+
+        // The session must still be alive and must not have tried an alternate.
+        inject.send("PING :still-here".to_string()).expect("ping");
+        let pong = recv_until(&mut client_lines, "PONG", Duration::from_secs(5)).await;
+        assert!(pong.contains("still-here"), "{pong}");
+        assert_eq!(manager.statuses()[0].state, ConnectionState::Connected);
+        while let Ok(line) = client_lines.try_recv() {
+            assert!(!line.starts_with("NICK "), "unexpected nick retry: {line}");
+        }
+
+        // Our own nick is unchanged: a PRIVMSG from "tester" is our own.
+        inject
+            .send(":tester!u@h PRIVMSG #test :mine".to_string())
+            .expect("inject own");
+        let own = wait_for_message(&mut event_rx, "mine", Duration::from_secs(5))
+            .await
+            .expect("own message");
+        assert!(own.is_own);
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
     #[tokio::test]
     async fn registers_through_stored_http_connect_proxy_with_keychain_password() {
         let directory = tempfile::tempdir().expect("temp dir");

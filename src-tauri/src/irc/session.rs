@@ -191,6 +191,36 @@ impl SessionHandle {
     }
 }
 
+const MAX_FALLBACK_NICK_ATTEMPTS: usize = 50;
+
+/// Generates the `attempt`-th automatic fallback nickname once every
+/// configured alternate is in use: `nick_`, then `nick1`, `nick2`, ...
+///
+/// The result is kept no longer than `max(len(nick), 9)` characters (9 is
+/// the RFC 1459 minimum NICKLEN) by trimming the base, so a nick that the
+/// server accepted length-wise stays acceptable. Returns `None` after
+/// `MAX_FALLBACK_NICK_ATTEMPTS` so registration cannot loop forever.
+fn fallback_nick(base: &str, attempt: usize) -> Option<String> {
+    if attempt >= MAX_FALLBACK_NICK_ATTEMPTS {
+        return None;
+    }
+    let base = base.trim();
+    if base.is_empty() {
+        return None;
+    }
+    let suffix = if attempt == 0 {
+        "_".to_string()
+    } else {
+        attempt.to_string()
+    };
+    let base_len = base.chars().count();
+    let limit = base_len.max(9);
+    let keep = limit.saturating_sub(suffix.len()).min(base_len).max(1);
+    let mut candidate: String = base.chars().take(keep).collect();
+    candidate.push_str(&suffix);
+    Some(candidate)
+}
+
 fn state_label(state: ConnectionState) -> &'static str {
     match state {
         ConnectionState::Disconnected => "disconnected",
@@ -1392,8 +1422,17 @@ impl SessionRuntime {
                     self.set_topic(ctx, channel, None);
                 }
             }
-            Response::ERR_NICKNAMEINUSE | Response::ERR_ERRONEOUSNICKNAME => {
-                self.try_alternate_nick(ctx, sink).await?;
+            Response::ERR_NICKNAMEINUSE
+            | Response::ERR_ERRONEOUSNICKNAME
+            | Response::ERR_UNAVAILRESOURCE => {
+                if ctx.registered {
+                    // A user-initiated NICK was rejected. We keep our current
+                    // nick (the server never confirmed a change) and just
+                    // surface the error instead of tearing down the session.
+                    self.publish_server_error(raw, message, response as u16, args);
+                } else {
+                    self.try_alternate_nick(ctx, sink).await?;
+                }
             }
             Response::ERR_NONICKNAMEGIVEN => {
                 return Err(ConnectionOutcome::Fatal(
@@ -1475,10 +1514,21 @@ impl SessionRuntime {
         sink: &mut IrcSink,
     ) -> Result<(), ConnectionOutcome> {
         loop {
-            let Some(candidate) = self.config.alt_nicks.get(ctx.alt_nick_index).cloned() else {
-                return Err(ConnectionOutcome::Fatal(
-                    "All configured nicknames are in use".to_string(),
-                ));
+            let index = ctx.alt_nick_index;
+            let candidate = match self.config.alt_nicks.get(index).cloned() {
+                Some(candidate) => candidate,
+                None => {
+                    // Configured alternates exhausted: generate nick_, nick1, ...
+                    let attempt = index - self.config.alt_nicks.len();
+                    match fallback_nick(&self.config.nick, attempt) {
+                        Some(candidate) => candidate,
+                        None => {
+                            return Err(ConnectionOutcome::Fatal(
+                                "All configured nicknames are in use".to_string(),
+                            ));
+                        }
+                    }
+                }
             };
             ctx.alt_nick_index = ctx.alt_nick_index.saturating_add(1);
             if candidate.trim().is_empty()
@@ -1488,6 +1538,7 @@ impl SessionRuntime {
             {
                 continue;
             }
+            // Only reached before registration; RPL_WELCOME confirms the nick.
             ctx.nick = candidate.clone();
             self.own_nick = candidate.clone();
             let line = format!("NICK {candidate}");
@@ -2655,4 +2706,29 @@ fn validate_outbound_line(line: &str) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_nick_appends_underscore_then_numbers() {
+        assert_eq!(fallback_nick("tester", 0).as_deref(), Some("tester_"));
+        assert_eq!(fallback_nick("tester", 1).as_deref(), Some("tester1"));
+        assert_eq!(fallback_nick("tester", 12).as_deref(), Some("tester12"));
+    }
+
+    #[test]
+    fn fallback_nick_keeps_long_nicks_within_their_length() {
+        assert_eq!(fallback_nick("averylongnick", 0).as_deref(), Some("averylongnic_"));
+        assert_eq!(fallback_nick("averylongnick", 7).as_deref(), Some("averylongnic7"));
+        assert_eq!(fallback_nick("ninechars", 15).as_deref(), Some("ninecha15"));
+    }
+
+    #[test]
+    fn fallback_nick_gives_up_eventually() {
+        assert!(fallback_nick("tester", MAX_FALLBACK_NICK_ATTEMPTS).is_none());
+        assert!(fallback_nick("   ", 0).is_none());
+    }
 }
