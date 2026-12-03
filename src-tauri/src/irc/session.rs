@@ -258,6 +258,12 @@ struct PendingEcho {
     sent_at: Instant,
 }
 
+/// Outbound flood control, modelled on irssi's defaults (5 lines at once,
+/// then one line every ~2 s). The previous 2 lines/s sustained rate tripped
+/// Excess Flood on Libera/OFTC when pasting long text.
+const RATE_BURST: f64 = 5.0;
+const RATE_LINES_PER_SEC: f64 = 0.5;
+
 struct RateLimiter {
     tokens: f64,
     last: Instant,
@@ -266,7 +272,7 @@ struct RateLimiter {
 impl RateLimiter {
     fn new() -> Self {
         Self {
-            tokens: 5.0,
+            tokens: RATE_BURST,
             last: Instant::now(),
         }
     }
@@ -274,7 +280,7 @@ impl RateLimiter {
     fn refill(&mut self, now: Instant) {
         let elapsed = now.duration_since(self.last).as_secs_f64();
         if elapsed > 0.0 {
-            self.tokens = (self.tokens + elapsed * 2.0).min(5.0);
+            self.tokens = (self.tokens + elapsed * RATE_LINES_PER_SEC).min(RATE_BURST);
             self.last = now;
         }
     }
@@ -294,7 +300,7 @@ impl RateLimiter {
         if self.tokens >= 1.0 {
             now
         } else {
-            now + Duration::from_secs_f64((1.0 - self.tokens) / 2.0)
+            now + Duration::from_secs_f64((1.0 - self.tokens) / RATE_LINES_PER_SEC)
         }
     }
 }
@@ -2954,6 +2960,19 @@ mod tests {
         assert_eq!(fallback_nick("averylongnick", 0).as_deref(), Some("averylongnic_"));
         assert_eq!(fallback_nick("averylongnick", 7).as_deref(), Some("averylongnic7"));
         assert_eq!(fallback_nick("ninechars", 15).as_deref(), Some("ninecha15"));
+    }
+
+    #[test]
+    fn rate_limiter_allows_burst_then_one_line_every_two_seconds() {
+        let mut rate = RateLimiter::new();
+        let start = rate.last;
+        for _ in 0..5 {
+            assert!(rate.try_take(start));
+        }
+        assert!(!rate.try_take(start));
+        assert_eq!(rate.next_available(start), start + Duration::from_secs(2));
+        assert!(!rate.try_take(start + Duration::from_millis(1500)));
+        assert!(rate.try_take(start + Duration::from_secs(2)));
     }
 
     #[test]
