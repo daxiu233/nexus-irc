@@ -909,7 +909,15 @@ impl Storage {
         Ok(MessagePage { messages, has_more })
     }
 
-    pub async fn search_messages(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
+    /// Full-text search, optionally restricted to one conversation. The
+    /// conversation filter is applied in SQL, before LIMIT, so a scoped
+    /// search returns up to `limit` hits from that conversation.
+    pub async fn search_messages_in(
+        &self,
+        query: &str,
+        conversation_id: Option<&str>,
+        limit: u32,
+    ) -> AppResult<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
@@ -927,12 +935,15 @@ impl Storage {
                 JOIN servers s ON s.id = m.server_id
                 {MESSAGE_TRANSLATION_JOIN}
                 WHERE messages_fts MATCH ? AND m.is_deleted = 0
+                  AND (? IS NULL OR m.conversation_id = ?)
                 ORDER BY m.received_at DESC, m.id DESC
                 LIMIT ?
                 "#
             );
             match sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(fts_query)
+                .bind(conversation_id)
+                .bind(conversation_id)
                 .bind(i64::from(limit))
                 .fetch_all(&self.pool)
                 .await
@@ -947,10 +958,16 @@ impl Storage {
             }
         }
 
-        self.search_messages_like(query, limit).await
+        self.search_messages_like(query, conversation_id, limit)
+            .await
     }
 
-    async fn search_messages_like(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
+    async fn search_messages_like(
+        &self,
+        query: &str,
+        conversation_id: Option<&str>,
+        limit: u32,
+    ) -> AppResult<Vec<SearchHit>> {
         let sql = format!(
             r#"
             SELECT {MESSAGE_COLUMNS}, c.name AS conversation_name, s.name AS server_name
@@ -963,6 +980,7 @@ impl Storage {
                 instr(lower(m.content), lower(?)) > 0
                 OR instr(lower(coalesce(m.sender_nick, '')), lower(?)) > 0
               )
+              AND (? IS NULL OR m.conversation_id = ?)
             ORDER BY m.received_at DESC, m.id DESC
             LIMIT ?
             "#
@@ -970,6 +988,8 @@ impl Storage {
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(query)
             .bind(query)
+            .bind(conversation_id)
+            .bind(conversation_id)
             .bind(i64::from(limit))
             .fetch_all(&self.pool)
             .await?;
@@ -2112,15 +2132,39 @@ mod tests {
         assert_eq!(cursor_page.messages.len(), 1);
         assert_eq!(cursor_page.messages[0].id, "message-1");
 
-        let english = storage.search_messages("hello", 10).await.expect("search");
+        let english = storage.search_messages_in("hello", None, 10).await.expect("search");
         assert_eq!(english.len(), 2);
         let chinese = storage
-            .search_messages("世界", 10)
+            .search_messages_in("世界", None, 10)
             .await
             .expect("search zh");
         assert_eq!(chinese.len(), 1);
         assert_eq!(chinese[0].message.id, "message-2");
         assert_eq!(chinese[0].conversation_name, "#rust");
+
+        // Conversation-scoped search filters in SQL (FTS and LIKE paths).
+        let scoped = storage
+            .search_messages_in("hello", Some("conversation-1"), 1)
+            .await
+            .expect("scoped search");
+        assert_eq!(scoped.len(), 1);
+        let elsewhere = storage
+            .search_messages_in("hello", Some("other-conversation"), 10)
+            .await
+            .expect("scoped search elsewhere");
+        assert!(elsewhere.is_empty());
+        let scoped_like = storage
+            .search_messages_in("世界", Some("conversation-1"), 10)
+            .await
+            .expect("scoped like search");
+        assert_eq!(scoped_like.len(), 1);
+        assert!(
+            storage
+                .search_messages_in("世界", Some("other-conversation"), 10)
+                .await
+                .expect("scoped like elsewhere")
+                .is_empty()
+        );
 
         let translation = TranslationView {
             status: TranslationStatus::Success,

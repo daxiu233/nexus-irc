@@ -251,17 +251,14 @@ pub async fn search_messages(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let hits = state
+    state
         .storage
-        .search_messages(query.trim(), limit.unwrap_or(50))
-        .await?;
-    Ok(match conversation_id {
-        Some(conversation_id) => hits
-            .into_iter()
-            .filter(|hit| hit.message.conversation_id.as_deref() == Some(conversation_id.as_str()))
-            .collect(),
-        None => hits,
-    })
+        .search_messages_in(
+            query.trim(),
+            conversation_id.as_deref(),
+            limit.unwrap_or(50),
+        )
+        .await
 }
 
 #[tauri::command]
