@@ -37,6 +37,7 @@ const SASL_TIMEOUT: Duration = Duration::from_secs(30);
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(30);
 const PING_INTERVAL: Duration = Duration::from_secs(90);
 const PONG_TIMEOUT: Duration = Duration::from_secs(60);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const ECHO_WINDOW: Duration = Duration::from_secs(30);
 const MAX_SEEN_MSGIDS: usize = 4096;
 
@@ -828,7 +829,11 @@ impl SessionRuntime {
 
     async fn send_quit(&self, ctx: &ConnectionCtx, sink: &mut IrcSink) {
         if ctx.registered {
-            let _ = sink.send("QUIT :Nexus IRC".to_string()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                sink.send("QUIT :Nexus IRC".to_string()),
+            )
+            .await;
         }
     }
 
@@ -2804,12 +2809,23 @@ async fn send_immediate(
     line: &str,
     registered: bool,
 ) -> Result<(), ConnectionOutcome> {
-    sink.send(line.to_string())
-        .await
-        .map_err(|error| ConnectionOutcome::Lost {
+    // A stalled peer or proxy can leave the TCP send buffer full forever;
+    // without a bound the whole session loop (and PING timeout detection)
+    // would hang here.
+    match tokio::time::timeout(WRITE_TIMEOUT, sink.send(line.to_string())).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(ConnectionOutcome::Lost {
             message: format!("IRC write error: {error}"),
             registered,
-        })
+        }),
+        Err(_) => Err(ConnectionOutcome::Lost {
+            message: format!(
+                "IRC write timed out after {} seconds",
+                WRITE_TIMEOUT.as_secs()
+            ),
+            registered,
+        }),
+    }
 }
 
 async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
