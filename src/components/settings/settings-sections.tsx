@@ -22,6 +22,7 @@ import {
 } from "@/components/settings/settings-controls";
 import { Switch } from "@/components/ui/switch";
 import { ProxySettings } from "@/components/settings/proxy-settings";
+import { ShortcutSettings } from "@/components/settings/shortcut-settings";
 import { displayModeLabel, languageLabel } from "@/lib/provider";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -838,52 +839,8 @@ export function DataSettings() {
   );
 }
 
-const SHORTCUTS: { label: string; keys: string[] }[] = [
-  { label: "命令面板", keys: ["⌘", "K"] },
-  { label: "搜索当前频道", keys: ["⌘", "F"] },
-  { label: "全局消息搜索", keys: ["⌘", "⇧", "F"] },
-  { label: "打开设置", keys: ["⌘", ","] },
-  { label: "新建 IRC 网络", keys: ["⌘", "N"] },
-  { label: "切换收藏频道", keys: ["⌘", "1–9"] },
-  { label: "显示/隐藏频道侧边栏", keys: ["⌘", "B"] },
-  { label: "显示/隐藏成员面板", keys: ["⌘", "⇧", "M"] },
-  { label: "关闭弹窗或搜索", keys: ["Esc"] },
-  { label: "发送消息", keys: ["Enter"] },
-  { label: "换行", keys: ["⇧", "Enter"] },
-  { label: "补全昵称或频道", keys: ["Tab"] },
-  { label: "浏览发送历史", keys: ["↑", "↓"] },
-];
-
 export function ShortcutsSettings() {
-  return (
-    <div>
-      <SettingsPageHeader
-        title="快捷键"
-        description="当前版本使用固定快捷键。自定义绑定与冲突检测将在 Phase 1 接入。"
-      />
-
-      <SettingsGroup title="全局与输入">
-        {SHORTCUTS.map((shortcut) => (
-          <div key={shortcut.label} className="settings-row min-h-[38px] py-1.5">
-            <span className="min-w-0 flex-1 text-[11.5px] text-[var(--text-primary)]">
-              {shortcut.label}
-            </span>
-            <span className="flex shrink-0 items-center gap-1">
-              {shortcut.keys.map((key) => (
-                <kbd key={key} className="kbd">
-                  {key}
-                </kbd>
-              ))}
-            </span>
-          </div>
-        ))}
-      </SettingsGroup>
-
-      <SettingsHint>
-        macOS 可能占用部分系统级快捷键。Nexus 不会拦截输入法组合键，中文输入期间 Enter 不会发送消息。
-      </SettingsHint>
-    </div>
-  );
+  return <ShortcutSettings />;
 }
 
 export function AboutSettings() {

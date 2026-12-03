@@ -1,18 +1,14 @@
 import { useEffect } from "react";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
-
-function isPrimaryModifier(event: KeyboardEvent): boolean {
-  return event.metaKey || event.ctrlKey;
-}
+import { matchesShortcut } from "@/lib/shortcuts";
 
 export function useGlobalShortcuts(): void {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const app = useAppStore.getState();
+      if (app.shortcutRecording) return;
       const chat = useChatStore.getState();
-      const key = event.key.toLocaleLowerCase();
-      const primary = isPrimaryModifier(event);
 
       if (event.key === "Escape") {
         if (app.joinDialogOpen) {
@@ -33,21 +29,19 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      if (!primary) return;
-
-      if (key === "k") {
-        event.preventDefault();
-        app.setCommandPaletteOpen(!app.commandPaletteOpen);
-        return;
-      }
-
-      if (key === "f" && event.shiftKey) {
+      if (matchesShortcut(event, app.shortcuts.globalSearch)) {
         event.preventDefault();
         app.setCommandPaletteOpen(true);
         return;
       }
 
-      if (key === "f") {
+      if (matchesShortcut(event, app.shortcuts.commandPalette)) {
+        event.preventDefault();
+        app.setCommandPaletteOpen(!app.commandPaletteOpen);
+        return;
+      }
+
+      if (matchesShortcut(event, app.shortcuts.searchConversation)) {
         event.preventDefault();
         if (chat.activeConversationId) {
           app.requestConversationSearch(chat.activeConversationId, "");
@@ -55,32 +49,32 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      if (event.key === ",") {
+      if (matchesShortcut(event, app.shortcuts.settings)) {
         event.preventDefault();
         if (app.settingsOpen) app.closeSettings();
         else app.openSettings();
         return;
       }
 
-      if (key === "m" && event.shiftKey) {
+      if (matchesShortcut(event, app.shortcuts.toggleMembers)) {
         event.preventDefault();
         app.setMemberPanelVisible(!app.memberPanelVisible);
         return;
       }
 
-      if (key === "b" && !event.shiftKey) {
+      if (matchesShortcut(event, app.shortcuts.toggleSidebar)) {
         event.preventDefault();
         app.setChannelSidebarVisible(!app.channelSidebarVisible);
         return;
       }
 
-      if (key === "n") {
+      if (matchesShortcut(event, app.shortcuts.newServer)) {
         event.preventDefault();
         app.openOnboarding(0);
         return;
       }
 
-      if (/^[1-9]$/.test(event.key)) {
+      if ((event.metaKey || event.ctrlKey) && /^[1-9]$/.test(event.key)) {
         const favorites = chat.conversations
           .filter((conversation) => conversation.isFavorite)
           .sort((first, second) => first.sortOrder - second.sortOrder);

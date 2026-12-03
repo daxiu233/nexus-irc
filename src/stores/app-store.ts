@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { setPreference } from "@/services/api";
 import type { Density, DisplayMode, Preferences, Theme } from "@/types/ipc";
+import { DEFAULT_SHORTCUTS, type ShortcutAction } from "@/lib/shortcuts";
 
 export type SettingsSection =
   | "general"
@@ -60,6 +61,8 @@ interface AppState {
   defaultDisplayMode: DisplayMode;
   defaultTargetLang: string;
   defaultTranslationEnabled: boolean;
+  shortcuts: Record<ShortcutAction, string>;
+  shortcutRecording: boolean;
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   commandPaletteOpen: boolean;
@@ -88,6 +91,9 @@ interface AppState {
   setDefaultDisplayMode: (mode: DisplayMode) => void;
   setDefaultTargetLang: (lang: string) => void;
   setDefaultTranslationEnabled: (enabled: boolean) => void;
+  setShortcut: (action: ShortcutAction, binding: string) => void;
+  resetShortcuts: () => void;
+  setShortcutRecording: (recording: boolean) => void;
   applyPreferences: (preferences: Preferences) => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
@@ -106,6 +112,7 @@ interface AppState {
 
 const THEME_KEY = "nexus.theme";
 const LAYOUT_KEY = ["nexus", "layout", "v1"].join(".");
+const SHORTCUTS_KEY = ["nexus", "shortcuts", "v1"].join(".");
 
 function readTheme(): Theme {
   try {
@@ -123,6 +130,23 @@ function readLayout(): Partial<PersistedLayout> {
     return JSON.parse(value) as Partial<PersistedLayout>;
   } catch {
     return {};
+  }
+}
+
+function readShortcuts(): Record<ShortcutAction, string> {
+  try {
+    const raw = window.localStorage.getItem(SHORTCUTS_KEY);
+    if (!raw) return { ...DEFAULT_SHORTCUTS };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const shortcuts = { ...DEFAULT_SHORTCUTS };
+    for (const [key, value] of Object.entries(parsed)) {
+      if (key in shortcuts && typeof value === "string" && value.length > 0) {
+        shortcuts[key as ShortcutAction] = value;
+      }
+    }
+    return shortcuts;
+  } catch {
+    return { ...DEFAULT_SHORTCUTS };
   }
 }
 
@@ -165,6 +189,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   defaultDisplayMode: storedLayout.defaultDisplayMode ?? "bilingual",
   defaultTargetLang: storedLayout.defaultTargetLang ?? "zh-CN",
   defaultTranslationEnabled: storedLayout.defaultTranslationEnabled ?? true,
+  shortcuts: readShortcuts(),
+  shortcutRecording: false,
   settingsOpen: false,
   settingsSection: "general",
   commandPaletteOpen: false,
@@ -301,6 +327,28 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set({ defaultTranslationEnabled });
     persistLayout({ defaultTranslationEnabled });
   },
+
+  setShortcut: (action, binding) => {
+    const shortcuts = { ...get().shortcuts, [action]: binding };
+    set({ shortcuts });
+    try {
+      window.localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(shortcuts));
+    } catch {
+      // Shortcut persistence is best-effort.
+    }
+  },
+
+  resetShortcuts: () => {
+    const shortcuts = { ...DEFAULT_SHORTCUTS };
+    set({ shortcuts });
+    try {
+      window.localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(shortcuts));
+    } catch {
+      // Shortcut persistence is best-effort.
+    }
+  },
+
+  setShortcutRecording: (shortcutRecording) => set({ shortcutRecording }),
 
   applyPreferences: (preferences) => {
     set({
