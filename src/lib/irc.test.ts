@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ircLower, isMentioned } from "@/lib/irc";
+import { ircLower, isMentioned, memberRole } from "@/lib/irc";
 
 describe("ircLower", () => {
   it("folds RFC 1459 special characters", () => {
@@ -31,5 +31,17 @@ describe("isMentioned", () => {
 
   it("finds a later whole-word match after an embedded one", () => {
     expect(isMentioned("kebob for bob", "bob")).toBe(true);
+  });
+});
+
+describe("memberRole", () => {
+  it("treats ~ & @ % as operators and + as voice", () => {
+    expect(memberRole("~")).toBe("op");
+    expect(memberRole("&")).toBe("op");
+    expect(memberRole("@")).toBe("op");
+    expect(memberRole("%")).toBe("op");
+    expect(memberRole("@+")).toBe("op");
+    expect(memberRole("+")).toBe("voice");
+    expect(memberRole("")).toBe("member");
   });
 });

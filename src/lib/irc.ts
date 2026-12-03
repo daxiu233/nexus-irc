@@ -31,3 +31,16 @@ export function isMentioned(content: string, nick: string): boolean {
   }
   return false;
 }
+
+export type MemberRole = "op" | "voice" | "member";
+
+/**
+ * Channel role from a member's status prefix (ISUPPORT PREFIX). Owner (~),
+ * admin (&), op (@) and half-op (%) count as operators; + is voice.
+ * Voice is a speaking privilege, not account authentication.
+ */
+export function memberRole(prefix: string): MemberRole {
+  if (/[~&@%]/.test(prefix)) return "op";
+  if (prefix.includes("+")) return "voice";
+  return "member";
+}

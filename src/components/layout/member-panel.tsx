@@ -3,6 +3,7 @@ import { Search, UserRound, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { memberRole } from "@/lib/irc";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Member } from "@/types/ipc";
@@ -11,14 +12,14 @@ interface MemberPanelProps {
   width: number;
 }
 
+const ROLE_LABEL = { op: "管理员", voice: "发言权", member: "成员" } as const;
+
 function memberGroup(member: Member): string {
   if (member.away) return "离开";
-  if (member.prefix.includes("@") || member.prefix.includes("&")) return "管理员";
-  if (member.prefix.includes("+")) return "已认证";
-  return "成员";
+  return ROLE_LABEL[memberRole(member.prefix)];
 }
 
-const groupOrder = ["管理员", "已认证", "成员", "离开"];
+const groupOrder = ["管理员", "发言权", "成员", "离开"];
 
 export function MemberPanel({ width }: MemberPanelProps) {
   const activeConversationId = useChatStore((state) => state.activeConversationId);
