@@ -7,7 +7,7 @@ use crate::models::{
 };
 use crate::state::AppState;
 use std::collections::HashMap;
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
 #[tauri::command]
@@ -477,4 +477,32 @@ pub async fn set_conversation_translation(
 #[tauri::command]
 pub async fn list_conversations(state: State<'_, AppState>) -> AppResult<Vec<Conversation>> {
     state.storage.list_conversations().await
+}
+
+#[tauri::command]
+pub async fn open_settings_window(app: AppHandle, section: Option<String>) -> AppResult<()> {
+    let section = match section.as_deref().unwrap_or("general") {
+        "general" | "appearance" | "networks" | "translation" | "providers" | "notifications"
+        | "privacy" | "data" | "shortcuts" | "about" => {
+            section.unwrap_or_else(|| "general".to_string())
+        }
+        _ => "general".to_string(),
+    };
+
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.emit("settings://section", &section);
+        window.set_focus()?;
+        return Ok(());
+    }
+
+    let url = WebviewUrl::App(format!("index.html?window=settings&section={section}").into());
+    let window = WebviewWindowBuilder::new(&app, "settings", url)
+        .title("Nexus IRC 设置")
+        .inner_size(980.0, 720.0)
+        .min_inner_size(820.0, 600.0)
+        .resizable(true)
+        .center()
+        .build()?;
+    window.set_focus()?;
+    Ok(())
 }

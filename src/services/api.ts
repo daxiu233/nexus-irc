@@ -46,6 +46,11 @@ export async function getBootstrap(): Promise<Bootstrap> {
   return invoke<Bootstrap>("bootstrap");
 }
 
+export async function openSettingsWindow(section?: string): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("open_settings_window", { section: section ?? null });
+}
+
 export async function listMessages(
   conversationId: string,
   options: { limit?: number; before?: number | null } = {},

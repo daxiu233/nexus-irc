@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { setPreference } from "@/services/api";
+import { isDesktopRuntime, openSettingsWindow, setPreference } from "@/services/api";
 import type { Density, DisplayMode, Preferences, Theme } from "@/types/ipc";
 import { DEFAULT_SHORTCUTS, type ShortcutAction } from "@/lib/shortcuts";
 
@@ -367,13 +367,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
     });
   },
 
-  openSettings: (section) =>
+  openSettings: (section) => {
+    if (isDesktopRuntime()) {
+      void openSettingsWindow(section).catch(() => {
+        set((state) => ({
+          settingsOpen: true,
+          settingsSection: section ?? state.settingsSection,
+          commandPaletteOpen: false,
+          onboardingOpen: false,
+        }));
+      });
+      return;
+    }
     set((state) => ({
       settingsOpen: true,
       settingsSection: section ?? state.settingsSection,
       commandPaletteOpen: false,
       onboardingOpen: false,
-    })),
+    }));
+  },
 
   closeSettings: () => set({ settingsOpen: false }),
 

@@ -70,7 +70,11 @@ function SettingsContent({ section }: { section: SettingsSection }) {
   }
 }
 
-export function SettingsPanel() {
+export function SettingsPanel({
+  standalone = false,
+}: {
+  standalone?: boolean;
+} = {}) {
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const closeSettings = useAppStore((state) => state.closeSettings);
@@ -83,12 +87,13 @@ export function SettingsPanel() {
   return (
     <div
       ref={panelRef}
-      className="settings-shell outline-none"
+      className={cn("settings-shell outline-none", standalone && "settings-shell-standalone")}
       tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="设置"
     >
+      {!standalone ? (
       <div className="flex h-[46px] flex-none items-center border-b border-[var(--border-subtle)] bg-[var(--bg-titlebar)]">
         <div className="traffic-light-gap" />
         <div className="flex min-w-0 flex-1 items-center gap-2 pr-3">
@@ -109,6 +114,7 @@ export function SettingsPanel() {
           </button>
         </div>
       </div>
+      ) : null}
 
       <div className="flex min-h-0 flex-1">
         <nav

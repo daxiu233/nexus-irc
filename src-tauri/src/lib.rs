@@ -64,6 +64,7 @@ pub fn run() {
             commands::set_preference,
             commands::set_conversation_translation,
             commands::list_conversations,
+            commands::open_settings_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nexus IRC");
