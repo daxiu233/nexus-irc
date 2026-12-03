@@ -13,5 +13,8 @@ export function applyTheme(theme: Theme, prefersDark = false): ResolvedTheme {
   root.dataset.theme = resolved;
   root.dataset.themePreference = theme;
   root.style.colorScheme = resolved;
+  // public/theme-boot.js paints an inline background to avoid a white flash
+  // before the CSS loads; hand control back to the stylesheet's tokens.
+  root.style.removeProperty("background-color");
   return resolved;
 }

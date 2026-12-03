@@ -3,8 +3,33 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f6f6f7" />
+    <meta name="theme-color" content="#f1f1f3" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1a1a1c" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
     <title>Nexus IRC</title>
+    <style>
+      /* Paint the window background before the CSS bundle loads so dark mode
+         does not flash white. Matches --bg-window in src/styles/tokens.css. */
+      html,
+      body {
+        background-color: #f1f1f3;
+      }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body {
+          background-color: #1a1a1c;
+        }
+      }
+      html[data-theme="light"],
+      html[data-theme="light"] body {
+        background-color: #f1f1f3;
+      }
+      html[data-theme="dark"],
+      html[data-theme="dark"] body {
+        background-color: #1a1a1c;
+      }
+    </style>
+    <script src="/theme-boot.js"></script>
   </head>
 
   <body>
