@@ -6,9 +6,29 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 
 ## 当前状态
 
-- 阶段：Phase 0（技术调研与架构设计）已完成，等待确认后进入 Phase 1。
-- 还没有业务代码；当前仓库包含产品规格、UI/UX 规范、开发计划和 Phase 0 技术报告。
-- 目标平台：macOS Apple Silicon 优先，Intel 可选。
+- 已产出可运行的 **macOS 原生 `.app`**（Tauri 2 + Rust + React），不是网页壳。
+- 已实现真实 IRC 连接：TLS、CAP/SASL 状态机、JOIN、PRIVMSG、成员列表、自动重连。
+- 已实现 SQLite 历史、双语消息、六个翻译 Provider 适配器、Keychain 凭据。
+- 已连接 Libera.Chat 的 `#libera` / `#python` 做过原生窗口验收。
+- 测试：Rust 54 项、前端 11 项通过；`pnpm build` 与 `cargo test` 通过。
+
+## 截图
+
+![Nexus IRC 原生浅色窗口](docs/screenshots/native-light.png)
+
+![Nexus IRC 原生深色窗口](docs/screenshots/native-dark.png)
+
+![首次启动引导](docs/screenshots/onboarding-dark.png)
+
+## 开发与构建
+
+```bash
+./scripts/dev.sh                 # 启动 Tauri 原生开发窗口
+pnpm tauri build --bundles app   # 产出 macOS .app
+./scripts/check.sh               # typecheck + 前端测试 + Rust 测试
+```
+
+构建产物：`src-tauri/target/release/bundle/macos/Nexus IRC.app`
 
 ## 核心方向
 
@@ -17,6 +37,11 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 - 多翻译服务商：DeepL、Google Cloud Translation、OpenAI、OpenAI Compatible、Ollama、LibreTranslate。
 - 原文永不丢失；翻译异步执行，失败不影响 IRC 收发。
 - 本地优先：SQLite 历史、macOS Keychain 保存凭据、不强制账号。
+
+## 已知缺口
+
+- 系统通知、代理、快捷键重绑定、独立设置窗口、DMG 签名/公证仍在后续阶段。
+- 长消息分段会按多个消息行持久化；UI 分组尚未实现。
 
 ## 文档
 
