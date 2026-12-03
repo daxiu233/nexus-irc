@@ -23,6 +23,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Conversation } from "@/types/ipc";
 import { isImeComposing } from "@/lib/composer";
+import { connectionLabel } from "@/components/layout/network-rail";
 
 interface ChannelSidebarProps {
   width: number;
@@ -632,11 +633,15 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
       <div className="flex h-[34px] flex-none items-center gap-1.5 border-t border-[var(--border-subtle)] px-2.5 text-[10.5px] text-[var(--text-tertiary)]">
         <MessageSquare className="h-3 w-3" />
         <span className="truncate">
-          {activeServer?.config.nick ?? "shimeng"}@{activeServer?.config.host ?? "—"}
+          {activeServer
+            ? `${activeServer.config.nick || "—"}@${activeServer.config.host || "—"}`
+            : "未选择网络"}
         </span>
-        <span className="ml-auto rounded bg-[var(--bg-hover)] px-1.5 py-0.5 font-medium text-[var(--text-tertiary)]">
-          IRCv3
-        </span>
+        {activeServer ? (
+          <span className="ml-auto shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 font-medium text-[var(--text-tertiary)]">
+            {connectionLabel(activeServer.status.state)}
+          </span>
+        ) : null}
       </div>
     </aside>
   );

@@ -709,15 +709,25 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
     if (!found || !conversationId) return;
 
+    // Fall back to the conversation's / default provider, never to
+    // hard-coded demo values (DeepL, zh-CN) outside demo mode.
+    const conversation = state.conversations.find((entry) => entry.id === conversationId);
+    const provider =
+      state.providers.find(
+        (entry) => entry.id === (found.translation?.providerId ?? conversation?.providerId),
+      ) ?? state.providers.find((entry) => entry.isDefault && entry.enabled);
     const pending: TranslationView = {
       status: "pending",
       content: null,
-      providerId: found.translation?.providerId ?? "provider-deepl",
-      providerName: found.translation?.providerName ?? "DeepL",
+      providerId: found.translation?.providerId ?? provider?.id ?? null,
+      providerName: found.translation?.providerName ?? provider?.name ?? null,
       sourceLang: found.translation?.sourceLang ?? null,
-      targetLang: found.translation?.targetLang ?? "zh-CN",
+      targetLang:
+        found.translation?.targetLang ??
+        conversation?.targetLang ??
+        useAppStore.getState().defaultTargetLang,
       error: null,
-      model: found.translation?.model ?? "deepl-v3",
+      model: found.translation?.model ?? null,
     };
     get().updateTranslation(messageId, pending);
 

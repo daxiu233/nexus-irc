@@ -114,9 +114,9 @@ export function Onboarding() {
   const [host, setHost] = useState("irc.libera.chat");
   const [port, setPort] = useState(6697);
   const [tls, setTls] = useState(true);
-  const [nick, setNick] = useState(servers[0]?.config.nick ?? "shimeng");
+  const [nick, setNick] = useState(servers[0]?.config.nick ?? "");
   const [auth, setAuth] = useState<AuthChoice>("sasl_plain");
-  const [account, setAccount] = useState(servers[0]?.config.nick ?? "shimeng");
+  const [account, setAccount] = useState(servers[0]?.config.nick ?? "");
   const [password, setPassword] = useState("");
   const [targetLang, setTargetLang] = useState(defaultTargetLang);
   const [providerId, setProviderId] = useState(
@@ -514,7 +514,7 @@ export function Onboarding() {
                         setNick(event.target.value);
                         if (auth === "sasl_plain") setAccount(event.target.value);
                       }}
-                      placeholder="shimeng"
+                      placeholder="你的昵称"
                       spellCheck={false}
                     />
                     {/\s/.test(nick) ? (
