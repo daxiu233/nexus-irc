@@ -15,7 +15,6 @@ import { messageMatchesQuery } from "@/lib/message-grouping";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Message } from "@/types/ipc";
-import { isImeComposing } from "@/lib/composer";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -290,16 +289,9 @@ export function ChatWorkspace() {
     setSearchQuery(searchRequest.query);
   }, [activeConversationId, searchRequest]);
 
-  useEffect(() => {
-    if (!searchOpen) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || isImeComposing(event)) return;
-      setSearchOpen(false);
-      setSearchQuery("");
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [searchOpen]);
+  // Esc closes the search only from the search field itself (ChatHeader).
+  // A window-level listener also fired when Esc was meant for the command
+  // palette or the composer's translation preview.
 
   const resultCount = useMemo(() => {
     if (!searchQuery.trim()) return 0;
