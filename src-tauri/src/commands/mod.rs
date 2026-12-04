@@ -99,19 +99,44 @@ pub async fn update_server(
     if server.id.trim().is_empty() {
         return Err(AppError::invalid("server id is required"));
     }
-    state.storage.save_server(&server).await
+    let previous = state.storage.get_server(&server.id).await?;
+    let saved = state.storage.save_server(&server).await?;
+    // A running session keeps its old config otherwise (review #24).
+    if let Some(previous) = previous {
+        if let Err(error) = state
+            .irc
+            .apply_updated_config(&previous, saved.clone())
+            .await
+        {
+            tracing::warn!(%error, server_id = %saved.id, "failed to apply server config");
+        }
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
 pub async fn delete_server(state: State<'_, AppState>, server_id: String) -> AppResult<()> {
     let _ = state.irc.disconnect(&server_id).await;
-    for kind in ["server_password", "nick_password", "sasl_password"] {
-        let _ = state
-            .credentials
-            .delete(&format!("server/{server_id}/{kind}"))
-            .await;
+    // Every key this server may own: the default names, the legacy
+    // `server/{id}/sasl` key, and any custom key its refs point to.
+    let mut keys: HashSet<String> = ["server_password", "nick_password", "sasl_password", "sasl"]
+        .iter()
+        .map(|kind| format!("server/{server_id}/{kind}"))
+        .collect();
+    if let Ok(refs) = state.storage.server_secret_refs(&server_id).await {
+        keys.extend(
+            [refs.server_password, refs.nick_password, refs.sasl_password]
+                .into_iter()
+                .flatten(),
+        );
     }
-    state.storage.delete_server(&server_id).await
+    state.storage.delete_server(&server_id).await?;
+    for key in keys {
+        if let Err(error) = state.credentials.delete(&key).await {
+            tracing::debug!(%error, "failed to delete server secret");
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -250,6 +275,19 @@ pub async fn list_messages(
 }
 
 #[tauri::command]
+pub async fn list_server_messages(
+    state: State<'_, AppState>,
+    server_id: String,
+    limit: Option<u32>,
+    before: Option<i64>,
+) -> AppResult<MessagePage> {
+    state
+        .storage
+        .list_server_messages(&server_id, limit.unwrap_or(100), before)
+        .await
+}
+
+#[tauri::command]
 pub async fn search_messages(
     state: State<'_, AppState>,
     query: String,
@@ -259,17 +297,14 @@ pub async fn search_messages(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let hits = state
+    state
         .storage
-        .search_messages(query.trim(), limit.unwrap_or(50))
-        .await?;
-    Ok(match conversation_id {
-        Some(conversation_id) => hits
-            .into_iter()
-            .filter(|hit| hit.message.conversation_id.as_deref() == Some(conversation_id.as_str()))
-            .collect(),
-        None => hits,
-    })
+        .search_messages_in(
+            query.trim(),
+            conversation_id.as_deref(),
+            limit.unwrap_or(50),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -356,6 +391,7 @@ pub async fn save_provider(
             }
         }
     }
+    state.translation.invalidate_providers();
     Ok(saved)
 }
 
@@ -365,7 +401,9 @@ pub async fn delete_provider(state: State<'_, AppState>, provider_id: String) ->
         .credentials
         .delete(&format!("provider/{provider_id}/api_key"))
         .await;
-    state.storage.delete_provider(&provider_id).await
+    let result = state.storage.delete_provider(&provider_id).await;
+    state.translation.invalidate_providers();
+    result
 }
 
 #[tauri::command]
@@ -373,12 +411,27 @@ pub async fn set_provider_secret(
     state: State<'_, AppState>,
     input: ProviderSecretInput,
 ) -> AppResult<()> {
+    // Refuse before touching the keychain, so an unknown id leaves no orphan.
+    if state
+        .storage
+        .get_provider(&input.provider_id)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::not_found("provider not found"));
+    }
     let key = format!("provider/{}/api_key", input.provider_id);
     state.credentials.set(&key, &input.secret).await?;
-    state
+    if let Err(error) = state
         .storage
         .set_provider_secret_ref(&input.provider_id, Some(&key))
-        .await?;
+        .await
+    {
+        // Provider deleted in the meantime: do not leave the secret behind.
+        let _ = state.credentials.delete(&key).await;
+        return Err(error);
+    }
+    state.translation.invalidate_providers();
     Ok(())
 }
 
@@ -483,6 +536,32 @@ pub async fn set_conversation_translation(
         .await
 }
 
+/// Persists the read marker so unread counts survive a restart. `read_at` is
+/// the timestamp (ms) of the newest message seen; defaults to now.
+#[tauri::command]
+pub async fn mark_read(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    read_at: Option<i64>,
+) -> AppResult<()> {
+    state
+        .storage
+        .mark_conversation_read(&conversation_id, read_at)
+        .await
+}
+
+#[tauri::command]
+pub async fn set_favorite(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    favorite: bool,
+) -> AppResult<Conversation> {
+    state
+        .storage
+        .set_conversation_favorite(&conversation_id, favorite)
+        .await
+}
+
 #[tauri::command]
 pub async fn list_conversations(state: State<'_, AppState>) -> AppResult<Vec<Conversation>> {
     state.storage.list_conversations().await
@@ -545,14 +624,27 @@ pub async fn import_workspace(
         )));
     }
 
-    let mut server_ids = state
-        .storage
-        .list_servers()
-        .await?
-        .into_iter()
-        .map(|server| server.id)
+    let existing_servers = state.storage.list_servers().await?;
+    let mut server_ids = existing_servers
+        .iter()
+        .map(|server| server.id.clone())
         .collect::<HashSet<_>>();
     for server in &import.servers {
+        // Saved secret references survive save_server, so re-pointing an
+        // existing server at another endpoint would hand its stored
+        // passwords to whoever runs that endpoint.
+        if let Some(existing) = existing_servers.iter().find(|item| item.id == server.id) {
+            if !existing.host.eq_ignore_ascii_case(server.host.trim())
+                || existing.port != server.port
+                || existing.tls != server.tls
+            {
+                return Err(AppError::invalid(format!(
+                    "workspace would change the address of existing server {}; \
+                     remove it first or edit it manually",
+                    existing.name
+                )));
+            }
+        }
         if server.id.trim().is_empty() {
             return Err(AppError::invalid(
                 "workspace contains a server without an id",
@@ -580,22 +672,38 @@ pub async fn import_workspace(
         }
     }
 
-    let mut server_count = 0;
-    for server in &import.servers {
-        let mut server = server.clone();
-        server.has_nick_password = false;
-        server.has_server_password = false;
-        server.proxy_id = None;
-        state.storage.save_server(&server).await?;
-        server_count += 1;
-    }
-    let mut conversation_count = 0;
-    for conversation in &import.conversations {
-        let mut conversation = conversation.clone();
-        conversation.provider_id = None;
-        state.storage.save_conversation(&conversation).await?;
-        conversation_count += 1;
-    }
+    let servers = import
+        .servers
+        .iter()
+        .map(|server| {
+            let mut server = server.clone();
+            server.has_nick_password = false;
+            server.has_server_password = false;
+            server.proxy_id = None;
+            // A workspace file must not make the app read an arbitrary local
+            // certificate/key or connect anywhere on its own.
+            server.client_cert_path = None;
+            server.auto_connect = false;
+            server
+        })
+        .collect::<Vec<_>>();
+    let conversations = import
+        .conversations
+        .iter()
+        .map(|conversation| {
+            let mut conversation = conversation.clone();
+            conversation.provider_id = None;
+            conversation
+        })
+        .collect::<Vec<_>>();
+    // One transaction: a failure half-way (e.g. a UNIQUE conflict) must not
+    // leave a partially imported workspace behind.
+    state
+        .storage
+        .import_workspace(&servers, &conversations)
+        .await?;
+    let server_count = servers.len();
+    let conversation_count = conversations.len();
 
     Ok(ImportSummary {
         servers: server_count,

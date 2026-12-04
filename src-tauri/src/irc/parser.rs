@@ -92,8 +92,11 @@ pub struct CtcpMessage<'a> {
     pub arguments: Option<&'a str>,
 }
 
+/// Parses a CTCP message. The closing `\x01` is optional (the CTCP spec
+/// allows clients to drop it, and some do).
 pub fn parse_ctcp(content: &str) -> Option<CtcpMessage<'_>> {
-    let inner = content.strip_prefix('\u{1}')?.strip_suffix('\u{1}')?;
+    let inner = content.strip_prefix('\u{1}')?;
+    let inner = inner.strip_suffix('\u{1}').unwrap_or(inner);
     if inner.is_empty() {
         return None;
     }
@@ -126,6 +129,20 @@ mod tests {
         assert_eq!(tags.account(), Some("alice"));
         assert_eq!(tags.batch(), Some("hist1"));
         assert_eq!(tags.time_ms(), Some(1_796_379_072_345));
+    }
+
+    #[test]
+    fn parses_ctcp_with_and_without_the_closing_delimiter() {
+        let closed = parse_ctcp("\u{1}VERSION\u{1}").expect("closed");
+        assert_eq!(closed.command, "VERSION");
+        assert_eq!(closed.arguments, None);
+        let open = parse_ctcp("\u{1}PING 12345").expect("unterminated");
+        assert_eq!(open.command, "PING");
+        assert_eq!(open.arguments, Some("12345"));
+        assert_eq!(ctcp_action("\u{1}ACTION waves"), Some("waves"));
+        assert!(parse_ctcp("\u{1}").is_none());
+        assert!(parse_ctcp("\u{1}\u{1}").is_none());
+        assert!(parse_ctcp("plain text").is_none());
     }
 
     #[test]

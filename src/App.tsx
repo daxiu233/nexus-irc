@@ -5,16 +5,21 @@ import { NetworkRail } from "@/components/layout/network-rail";
 import { SidebarResizer } from "@/components/layout/sidebar-resizer";
 import { TitleBar } from "@/components/layout/title-bar";
 import { ChatWorkspace } from "@/components/chat/chat-workspace";
+import { ServerBufferView } from "@/components/chat/server-buffer-view";
+import { useServerBufferStore } from "@/stores/server-buffer-store";
 import { CommandPalette } from "@/components/command-palette/command-palette";
 import { JoinChannelDialog } from "@/components/chat/join-channel-dialog";
 import { Onboarding } from "@/components/onboarding/onboarding";
 import { SettingsPanel } from "@/components/settings/settings-panel";
 import { ToastViewport } from "@/components/ui/toast-viewport";
+import { LiveAnnouncer } from "@/components/app/live-announcer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppearance } from "@/hooks/use-appearance";
 import { useDockBadge } from "@/hooks/use-dock-badge";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import { subscribeToBackendEvents } from "@/services/events";
+import { useSettingsSync } from "@/hooks/use-settings-sync";
+import { useFocusRead } from "@/hooks/use-focus-read";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 
@@ -27,10 +32,13 @@ export default function App() {
   const onboardingOpen = useAppStore((state) => state.onboardingOpen);
   const setChannelWidth = useAppStore((state) => state.setChannelWidth);
   const setMemberWidth = useAppStore((state) => state.setMemberWidth);
+  const serverBufferId = useServerBufferStore((state) => state.openServerId);
 
   useAppearance();
   useDockBadge();
   useGlobalShortcuts();
+  useSettingsSync();
+  useFocusRead();
 
   useEffect(() => {
     void useChatStore.getState().initialize();
@@ -40,13 +48,18 @@ export default function App() {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
 
-    void subscribeToBackendEvents().then((cleanup) => {
-      if (disposed) {
-        cleanup();
-        return;
-      }
-      unsubscribe = cleanup;
-    });
+    subscribeToBackendEvents()
+      .then((cleanup) => {
+        if (disposed) {
+          cleanup();
+          return;
+        }
+        unsubscribe = cleanup;
+      })
+      .catch((error: unknown) => {
+        console.error("Could not subscribe to backend events", error);
+        useAppStore.getState().pushToast("无法订阅后端事件，实时消息可能不会更新", "error");
+      });
 
     return () => {
       disposed = true;
@@ -80,7 +93,7 @@ export default function App() {
             </div>
           ) : null}
 
-          <ChatWorkspace />
+          {serverBufferId ? <ServerBufferView serverId={serverBufferId} /> : <ChatWorkspace />}
 
           {memberPanelVisible ? (
             <div
@@ -107,6 +120,7 @@ export default function App() {
         {onboardingOpen ? <Onboarding /> : null}
         <JoinChannelDialog />
         <ToastViewport />
+        <LiveAnnouncer />
       </div>
     </TooltipProvider>
   );

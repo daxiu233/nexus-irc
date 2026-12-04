@@ -4,6 +4,22 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { useAppStore } from "@/stores/app-store";
 import { serverInitials, useChatStore } from "@/stores/chat-store";
 import { cn } from "@/lib/cn";
+import type { ConnectionState } from "@/types/ipc";
+
+export function connectionLabel(state: ConnectionState): string {
+  switch (state) {
+    case "connected":
+      return "已连接";
+    case "connecting":
+      return "正在连接";
+    case "reconnecting":
+      return "正在重连";
+    case "error":
+      return "连接出错";
+    default:
+      return "未连接";
+  }
+}
 
 export function NetworkRail() {
   const servers = useChatStore((state) => state.servers);
@@ -14,6 +30,7 @@ export function NetworkRail() {
   const openOnboarding = useAppStore((state) => state.openOnboarding);
   const openSettings = useAppStore((state) => state.openSettings);
 
+  const activeServer = servers.find((server) => server.config.id === activeServerId);
   const defaultProvider = providers.find((provider) => provider.isDefault);
   const defaultHealth = defaultProvider
     ? providerHealth[defaultProvider.id]
@@ -29,24 +46,20 @@ export function NetworkRail() {
             <Tooltip
               key={server.config.id}
               side="right"
-              label={`${server.config.name} · ${
-                server.status.state === "connected"
-                  ? "已连接"
-                  : server.status.state === "reconnecting"
-                    ? "正在重连"
-                    : "未连接"
-              }${unread ? ` · ${server.unreadCount} 条未读` : ""}`}
+              label={`${server.config.name} · ${connectionLabel(server.status.state)}${
+                unread ? ` · ${server.unreadCount} 条未读` : ""
+              }`}
             >
               <button
                 type="button"
                 className="rail-server-button"
                 data-active={active}
-                aria-label={`${server.config.name}，${server.status.state}`}
+                aria-label={`${server.config.name}，${connectionLabel(server.status.state)}`}
                 aria-current={active ? "true" : undefined}
                 onClick={() => void selectServer(server.config.id)}
               >
                 <span className="rail-server-icon">
-                  {serverInitials(server.config.name)}
+                  {serverInitials(server.config.name).toLocaleUpperCase()}
                 </span>
                 <span
                   className="connection-dot"
@@ -117,15 +130,21 @@ export function NetworkRail() {
           </button>
         </Tooltip>
 
-        <Tooltip side="right" label="shimeng · 已连接">
-          <button
-            type="button"
-            className="mt-1 rounded-full p-0.5 ring-offset-2 ring-offset-[var(--bg-rail)] hover:ring-1 hover:ring-[var(--border)]"
-            aria-label="当前账户 shimeng"
+        {activeServer && activeServer.config.nick ? (
+          <Tooltip
+            side="right"
+            label={`${activeServer.config.nick} · ${connectionLabel(activeServer.status.state)}`}
           >
-            <Avatar nick="shimeng" size="sm" className="rounded-full" />
-          </button>
-        </Tooltip>
+            <button
+              type="button"
+              className="mt-1 rounded-full p-0.5 ring-offset-2 ring-offset-[var(--bg-rail)] hover:ring-1 hover:ring-[var(--border)]"
+              aria-label={`当前昵称 ${activeServer.config.nick}，${connectionLabel(activeServer.status.state)}`}
+              onClick={() => openSettings("networks")}
+            >
+              <Avatar nick={activeServer.config.nick} size="sm" className="rounded-full" />
+            </button>
+          </Tooltip>
+        ) : null}
       </div>
     </nav>
   );

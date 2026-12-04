@@ -67,3 +67,42 @@ describe("shouldNotify", () => {
     ).toBe(false);
   });
 });
+
+describe("shouldNotify filters", () => {
+  const args = [server, null, false, true, true, true] as const;
+
+  it("ignores replayed history", () => {
+    expect(shouldNotify({ ...message, isHistory: true }, conversation, ...args)).toBe(false);
+  });
+
+  it("ignores non-chat message kinds in DMs", () => {
+    const dm = { ...conversation, kind: "dm" as const };
+    expect(shouldNotify({ ...message, kind: "nick" }, dm, ...args)).toBe(false);
+    expect(shouldNotify({ ...message, kind: "quit" }, dm, ...args)).toBe(false);
+    expect(shouldNotify({ ...message, kind: "privmsg" }, dm, ...args)).toBe(true);
+  });
+});
+
+describe("first DM from a stranger", () => {
+  const args = [server, null, false, true, true, true] as const;
+  const dmLine = { ...message, conversationId: "new-dm", content: "hello there" };
+
+  it("notifies even before the conversation event arrives", () => {
+    expect(
+      shouldNotify({ ...dmLine, rawLine: ":bob!u@h PRIVMSG Nexus :hello there" }, undefined, ...args),
+    ).toBe(true);
+    expect(shouldNotify({ ...dmLine, rawLine: null }, undefined, ...args)).toBe(true);
+  });
+
+  it("does not treat an unknown channel message as a DM", () => {
+    expect(
+      shouldNotify({ ...dmLine, rawLine: ":bob!u@h PRIVMSG #new :hello there" }, undefined, ...args),
+    ).toBe(false);
+  });
+
+  it("respects the DM notification switch", () => {
+    expect(
+      shouldNotify({ ...dmLine, rawLine: null }, undefined, server, null, false, true, true, false),
+    ).toBe(false);
+  });
+});

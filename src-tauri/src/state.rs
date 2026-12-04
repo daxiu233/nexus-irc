@@ -65,8 +65,17 @@ impl AppState {
         let translation_storage = Arc::clone(&storage);
         let translation_service = Arc::clone(&translation);
         tauri::async_runtime::spawn(async move {
-            while let Ok(event) = translation_rx.recv().await {
-                if let AppEvent::MessageCreated { message } = event {
+            loop {
+                let event = match translation_rx.recv().await {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "auto-translation listener lagged; continuing");
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                // Wait for the row to be stored: translations reference it.
+                if let AppEvent::MessagePersisted { message } = event {
                     if message.is_history {
                         continue;
                     }

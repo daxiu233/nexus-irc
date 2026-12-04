@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Hash,
@@ -16,10 +16,12 @@ import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Message } from "@/types/ipc";
 
+const EMPTY_MESSAGES: Message[] = [];
+
 function LoadingWorkspace() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" aria-busy="true" aria-label="正在加载工作区">
-      <div className="flex h-[47px] items-center gap-3 border-b border-[var(--border-subtle)] px-4">
+      <div className="flex h-[calc(var(--pane-header-height)+1px)] items-center gap-3 border-b border-[var(--border-subtle)] px-4">
         <span className="h-6 w-6 animate-pulse rounded-md bg-[var(--bg-hover)]" />
         <span className="h-3 w-32 animate-pulse rounded bg-[var(--bg-hover)]" />
         <span className="h-3 w-16 animate-pulse rounded bg-[var(--bg-hover)]" />
@@ -215,11 +217,30 @@ export function ChatWorkspace() {
   const activeConversationId = useChatStore((state) => state.activeConversationId);
   const conversations = useChatStore((state) => state.conversations);
   const servers = useChatStore((state) => state.servers);
-  const messagesByConversation = useChatStore((state) => state.messagesByConversation);
-  const membersByConversation = useChatStore((state) => state.membersByConversation);
+  // Subscribe only to the active conversation's slices: a message or member
+  // change in another channel must not re-render this one.
+  const messages = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.messagesByConversation[state.activeConversationId] ?? EMPTY_MESSAGES)
+      : EMPTY_MESSAGES,
+  );
+  const memberCount = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.membersByConversation[state.activeConversationId]?.length ?? 0)
+      : 0,
+  );
   const loading = useChatStore((state) => state.loading);
   const error = useChatStore((state) => state.error);
-  const messagesLoading = useChatStore((state) => state.messagesLoading);
+  const messagesLoading = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.loadingByConversation[state.activeConversationId] ?? false)
+      : false,
+  );
+  const conversationError = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.errorByConversation[state.activeConversationId] ?? null)
+      : null,
+  );
   const initialize = useChatStore((state) => state.initialize);
   const ensureMessages = useChatStore((state) => state.ensureMessages);
   const showSystemMessages = useAppStore((state) => state.showSystemMessages);
@@ -233,12 +254,18 @@ export function ChatWorkspace() {
 
   const conversation = conversations.find((entry) => entry.id === activeConversationId);
   const server = servers.find((entry) => entry.config.id === conversation?.serverId);
-  const messages = conversation
-    ? (messagesByConversation[conversation.id] ?? [])
-    : [];
-  const members = conversation
-    ? (membersByConversation[conversation.id] ?? [])
-    : [];
+  const conversationId = conversation?.id ?? null;
+
+  // Stable across renders so memo(MessageItem) is not invalidated.
+  const handleQuote = useCallback(
+    (message: Message) => {
+      if (!conversationId) return;
+      const sender = message.sender ?? "系统";
+      const text = message.content.replace(/\s+/g, " ").slice(0, 400);
+      insertIntoComposer(conversationId, `${sender}: ${text}`);
+    },
+    [conversationId, insertIntoComposer],
+  );
 
   useEffect(() => {
     if (previousConversation.current !== activeConversationId) {
@@ -262,16 +289,9 @@ export function ChatWorkspace() {
     setSearchQuery(searchRequest.query);
   }, [activeConversationId, searchRequest]);
 
-  useEffect(() => {
-    if (!searchOpen) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setSearchOpen(false);
-      setSearchQuery("");
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [searchOpen]);
+  // Esc closes the search only from the search field itself (ChatHeader).
+  // A window-level listener also fired when Esc was meant for the command
+  // palette or the composer's translation preview.
 
   const resultCount = useMemo(() => {
     if (!searchQuery.trim()) return 0;
@@ -304,18 +324,12 @@ export function ChatWorkspace() {
     );
   }
 
-  const handleQuote = (message: Message) => {
-    const sender = message.sender ?? "系统";
-    const text = message.content.replace(/\s+/g, " ").slice(0, 400);
-    insertIntoComposer(`${sender}: ${text}`);
-  };
-
   return (
     <main className="chat-workspace" aria-label={`${conversation.name} 聊天区`}>
       <ChatHeader
         conversation={conversation}
         server={server}
-        memberCount={members.length}
+        memberCount={memberCount}
         searchOpen={searchOpen}
         searchQuery={searchQuery}
         resultCount={resultCount}
@@ -337,9 +351,9 @@ export function ChatWorkspace() {
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
           正在加载消息…
         </div>
-      ) : error && messages.length === 0 ? (
+      ) : conversationError && messages.length === 0 ? (
         <ErrorState
-          message={error}
+          message={conversationError}
           onRetry={() => void ensureMessages(conversation.id)}
         />
       ) : (

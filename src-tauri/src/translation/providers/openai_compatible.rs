@@ -30,7 +30,7 @@ impl OpenAiCompatibleProvider {
             .base_url
             .clone()
             .ok_or_else(|| TranslateError::InvalidRequest("base URL is required".to_string()))?;
-        let base = common::validate_base_url(&base, true)?;
+        let base = common::validate_base_url(&base, common::allows_insecure_http(&config.config))?;
         let mut meta = ProviderMeta::from_config(config);
         if meta.model.is_none() {
             return Err(TranslateError::InvalidRequest(
@@ -40,8 +40,7 @@ impl OpenAiCompatibleProvider {
         let secret = secret.filter(|value| !value.trim().is_empty());
         let mut headers = HeaderMap::new();
         if let Some(secret) = secret.as_ref() {
-            let value = HeaderValue::from_str(&format!("Bearer {secret}"))
-                .map_err(|_| TranslateError::Auth)?;
+            let value = common::sensitive_header(&format!("Bearer {secret}"))?;
             headers.insert(AUTHORIZATION, value);
         }
         if let Some(extra) = config.config.get("headers") {
@@ -57,9 +56,11 @@ impl OpenAiCompatibleProvider {
                         "header value for {name} must be a string"
                     ))
                 })?;
-                let value = HeaderValue::from_str(value).map_err(|_| {
+                // Extra headers usually carry credentials (api-key, x-api-key).
+                let mut value = HeaderValue::from_str(value).map_err(|_| {
                     TranslateError::InvalidRequest(format!("invalid header value for {name}"))
                 })?;
+                value.set_sensitive(true);
                 headers.insert(name, value);
             }
         }

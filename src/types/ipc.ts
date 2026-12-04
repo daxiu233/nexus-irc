@@ -91,6 +91,8 @@ export interface ServerConfig {
   autoConnect: boolean;
   clientCertPath: string | null;
   proxyId: string | null;
+  /** Sustained interval between outbound lines (flood control), in ms. */
+  sendIntervalMs: number;
   autoJoinChannels: string[];
   encoding: string;
 }

@@ -187,6 +187,22 @@ impl CapNegotiator {
         }
     }
 
+    /// After a multi-capability `CAP REQ` was NAKed (IRCv3 rejects the whole
+    /// request atomically), re-request every capability on its own so one
+    /// unsupported capability cannot also take SASL and the rest down with it.
+    /// Returns the `CAP REQ` lines to send.
+    pub fn request_individually(&mut self, capabilities: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        for entry in parse_capabilities(capabilities) {
+            if self.negotiated.contains(&entry.name) || !self.offered.contains_key(&entry.name) {
+                continue;
+            }
+            lines.push(format!("CAP REQ :{}", entry.name));
+            self.requested.insert(entry.name);
+        }
+        lines
+    }
+
     pub fn is_negotiated(&self, capability: &str) -> bool {
         self.negotiated.contains(capability)
     }
@@ -250,6 +266,34 @@ mod tests {
         caps.reject("server-time");
         assert!(!caps.has_pending_request());
         assert!(!caps.is_negotiated("server-time"));
+    }
+
+    #[test]
+    fn nak_of_combined_request_can_be_retried_per_capability() {
+        let mut caps = CapNegotiator::default();
+        caps.begin_ls();
+        caps.receive_ls("sasl=PLAIN server-time echo-message", false);
+        let desired = caps.desired_capabilities(AuthMethod::SaslPlain, false, true);
+        caps.build_request(&desired).unwrap();
+        caps.reject("echo-message sasl server-time");
+        assert!(!caps.has_pending_request());
+
+        let lines = caps.request_individually("echo-message sasl server-time");
+        assert_eq!(
+            lines,
+            vec![
+                "CAP REQ :echo-message".to_string(),
+                "CAP REQ :sasl".to_string(),
+                "CAP REQ :server-time".to_string(),
+            ]
+        );
+        assert!(caps.has_pending_request());
+        caps.reject("echo-message");
+        caps.acknowledge("sasl");
+        caps.acknowledge("server-time");
+        assert!(!caps.has_pending_request());
+        assert!(caps.is_negotiated("sasl"));
+        assert!(!caps.is_negotiated("echo-message"));
     }
 
     #[test]

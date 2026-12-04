@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +33,21 @@ LEFT JOIN translations t ON t.id = (
     LIMIT 1
 )
 "#;
+
+/// Messages that count as unread: incoming chat lines received after the
+/// conversation's read marker. Expects `m` (messages) and `c` (conversations).
+const UNREAD_MESSAGE_FILTER: &str = "m.is_own = 0 AND m.is_deleted = 0 \
+     AND m.kind IN ('privmsg', 'notice', 'action') \
+     AND m.received_at > coalesce(c.last_read_at, 0)";
+
+/// `unread_count` column for a query over `conversations c`.
+const UNREAD_COUNT_COLUMN: &str = "(SELECT count(*) FROM messages m \
+     WHERE m.conversation_id = c.id AND m.is_own = 0 AND m.is_deleted = 0 \
+     AND m.kind IN ('privmsg', 'notice', 'action') \
+     AND m.received_at > coalesce(c.last_read_at, 0)) AS unread_count";
+
+/// Upper bound on unread rows scanned for mentions when listing conversations.
+const MENTION_SCAN_LIMIT: u32 = 5_000;
 
 const MESSAGE_COLUMNS: &str = r#"
 m.id,
@@ -259,7 +275,7 @@ impl Storage {
                 auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,
                 sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
-                client_cert_path, proxy_id
+                client_cert_path, proxy_id, send_interval_ms
             FROM servers
             ORDER BY name COLLATE NOCASE, id
             "#,
@@ -277,7 +293,7 @@ impl Storage {
                 auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,
                 sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
-                client_cert_path, proxy_id
+                client_cert_path, proxy_id, send_interval_ms
             FROM servers
             WHERE id = ?
             "#,
@@ -289,112 +305,8 @@ impl Storage {
     }
 
     pub async fn save_server(&self, server: &ServerConfig) -> AppResult<ServerConfig> {
-        if server.id.trim().is_empty() {
-            return Err(AppError::invalid("server id is required"));
-        }
-        if server.host.trim().is_empty() {
-            return Err(AppError::invalid("server host is required"));
-        }
-        if server.nick.trim().is_empty() {
-            return Err(AppError::invalid("server nick is required"));
-        }
-
-        let existing = self
-            .server_secret_refs_optional(&server.id)
-            .await?
-            .unwrap_or_default();
-        let nick_password_ref = existing.nick_password.or_else(|| {
-            server
-                .has_nick_password
-                .then(|| format!("server/{}/nick_password", server.id))
-        });
-        let server_password_ref = existing.server_password.or_else(|| {
-            server
-                .has_server_password
-                .then(|| format!("server/{}/server_password", server.id))
-        });
-        let sasl_password_ref = existing.sasl_password;
-
-        let now = now_ms();
-        let alt_nicks = serde_json::to_string(&server.alt_nicks)?;
-        let auto_join_channels = serde_json::to_string(&server.auto_join_channels)?;
-        let encoding = match server.encoding.trim() {
-            "" => default_encoding(),
-            encoding => encoding.to_string(),
-        };
-        let tls_mode = if server.tls { "tls" } else { "none" };
-        sqlx::query(
-            r#"
-            INSERT INTO servers (
-                id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
-                auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,
-                sasl_mechanism,
-                sasl_password_secret_ref, nick_password_secret_ref,
-                server_password_secret_ref, client_cert_path, proxy_id, auto_connect,
-                reconnect_policy_json, created_at, updated_at
-            )
-            VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?
-            )
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                host = excluded.host,
-                port = excluded.port,
-                tls_mode = excluded.tls_mode,
-                tls_server_name = excluded.tls_server_name,
-                nick = excluded.nick,
-                alt_nicks_json = excluded.alt_nicks_json,
-                auto_join_channels_json = excluded.auto_join_channels_json,
-                encoding = excluded.encoding,
-                username = excluded.username,
-                realname = excluded.realname,
-                auth_method = excluded.auth_method,
-                sasl_account = excluded.sasl_account,
-                sasl_mechanism = excluded.sasl_mechanism,
-                sasl_password_secret_ref = coalesce(
-                    servers.sasl_password_secret_ref,
-                    excluded.sasl_password_secret_ref
-                ),
-                nick_password_secret_ref = coalesce(
-                    servers.nick_password_secret_ref,
-                    excluded.nick_password_secret_ref
-                ),
-                server_password_secret_ref = coalesce(
-                    servers.server_password_secret_ref,
-                    excluded.server_password_secret_ref
-                ),
-                client_cert_path = excluded.client_cert_path,
-                proxy_id = excluded.proxy_id,
-                auto_connect = excluded.auto_connect,
-                updated_at = excluded.updated_at
-            "#,
-        )
-        .bind(&server.id)
-        .bind(&server.name)
-        .bind(&server.host)
-        .bind(i64::from(server.port))
-        .bind(tls_mode)
-        .bind(&server.tls_server_name)
-        .bind(&server.nick)
-        .bind(alt_nicks)
-        .bind(auto_join_channels)
-        .bind(encoding)
-        .bind(&server.username)
-        .bind(&server.realname)
-        .bind(auth_method_str(server.auth_method))
-        .bind(&server.sasl_account)
-        .bind(&server.sasl_mechanism)
-        .bind(sasl_password_ref)
-        .bind(nick_password_ref)
-        .bind(server_password_ref)
-        .bind(&server.client_cert_path)
-        .bind(&server.proxy_id)
-        .bind(i64::from(server.auto_connect))
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-
+        validate_server(server)?;
+        upsert_server(&self.pool, server).await?;
         self.get_server(&server.id)
             .await?
             .ok_or_else(|| AppError::internal("server disappeared after save"))
@@ -578,39 +490,176 @@ impl Storage {
     }
 
     pub async fn list_conversations(&self) -> AppResult<Vec<Conversation>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT
-                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
-                sort_order, translation_enabled, target_lang, display_mode, provider_id,
-                context_enabled
-            FROM conversations
-            ORDER BY server_id, is_favorite DESC, sort_order, name_key
-            "#,
-        )
+                c.id, c.server_id, c.kind, c.name, c.name_key, c.topic, c.is_joined,
+                c.is_favorite, c.sort_order, c.translation_enabled, c.target_lang,
+                c.display_mode, c.provider_id, c.context_enabled, {UNREAD_COUNT_COLUMN}
+            FROM conversations c
+            ORDER BY c.server_id, c.is_favorite DESC, c.sort_order, c.name_key
+            "#
+        )))
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(row_to_conversation).collect()
+        let mut conversations = rows
+            .iter()
+            .map(row_to_conversation)
+            .collect::<AppResult<Vec<_>>>()?;
+        self.fill_mention_counts(&mut conversations).await?;
+        Ok(conversations)
     }
 
-    pub async fn get_conversation(&self, id: &str) -> AppResult<Option<Conversation>> {
-        let row = sqlx::query(
+    /// Counts unread messages that mention the user's nick on that network,
+    /// using the same whole-word rule as the frontend (`isMentioned`).
+    async fn fill_mention_counts(&self, conversations: &mut [Conversation]) -> AppResult<()> {
+        let ids: Vec<&str> = conversations
+            .iter()
+            .filter(|conversation| conversation.unread_count > 0)
+            .map(|conversation| conversation.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let sql = format!(
+            "SELECT m.conversation_id, m.content, s.nick
+             FROM messages m
+             JOIN conversations c ON c.id = m.conversation_id
+             JOIN servers s ON s.id = c.server_id
+             WHERE m.conversation_id IN ({placeholders}) AND {UNREAD_MESSAGE_FILTER}
+             ORDER BY m.received_at DESC
+             LIMIT {MENTION_SCAN_LIMIT}"
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in &ids {
+            query = query.bind(*id);
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        for row in &rows {
+            let content: String = row.try_get("content")?;
+            let nick: String = row.try_get("nick")?;
+            if is_mentioned(&content, &nick) {
+                let conversation_id: String = row.try_get("conversation_id")?;
+                *counts.entry(conversation_id).or_default() += 1;
+            }
+        }
+        for conversation in conversations.iter_mut() {
+            conversation.mention_count = counts.get(&conversation.id).copied().unwrap_or(0);
+        }
+        Ok(())
+    }
+
+    /// Marks a conversation read up to `read_at` (ms; now when omitted). The
+    /// read marker only moves forward.
+    pub async fn mark_conversation_read(&self, id: &str, read_at: Option<i64>) -> AppResult<()> {
+        let read_at = read_at.unwrap_or_else(now_ms);
+        let result = sqlx::query(
             r#"
-            SELECT
-                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
-                sort_order, translation_enabled, target_lang, display_mode, provider_id,
-                context_enabled
-            FROM conversations
+            UPDATE conversations
+            SET last_read_at = max(coalesce(last_read_at, 0), ?)
             WHERE id = ?
             "#,
         )
+        .bind(read_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("conversation not found"));
+        }
+        Ok(())
+    }
+
+    pub async fn set_conversation_favorite(
+        &self,
+        id: &str,
+        favorite: bool,
+    ) -> AppResult<Conversation> {
+        let result =
+            sqlx::query("UPDATE conversations SET is_favorite = ?, updated_at = ? WHERE id = ?")
+                .bind(i64::from(favorite))
+                .bind(now_ms())
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("conversation not found"));
+        }
+        self.get_conversation(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("conversation not found"))
+    }
+
+    pub async fn get_conversation(&self, id: &str) -> AppResult<Option<Conversation>> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            SELECT
+                c.id, c.server_id, c.kind, c.name, c.name_key, c.topic, c.is_joined,
+                c.is_favorite, c.sort_order, c.translation_enabled, c.target_lang,
+                c.display_mode, c.provider_id, c.context_enabled, {UNREAD_COUNT_COLUMN}
+            FROM conversations c
+            WHERE c.id = ?
+            "#
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(row_to_conversation).transpose()
+        let Some(conversation) = row.as_ref().map(row_to_conversation).transpose()? else {
+            return Ok(None);
+        };
+        let mut conversations = [conversation];
+        self.fill_mention_counts(&mut conversations).await?;
+        let [conversation] = conversations;
+        Ok(Some(conversation))
     }
 
     pub async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation> {
+        validate_conversation(conversation)?;
+        upsert_conversation(&self.pool, conversation).await?;
+        self.get_conversation(&conversation.id)
+            .await?
+            .ok_or_else(|| AppError::internal("conversation disappeared after save"))
+    }
+
+    /// Writes an imported workspace in one transaction: either every server
+    /// and conversation lands, or (on any error, e.g. a UNIQUE conflict
+    /// half-way through) nothing does.
+    pub async fn import_workspace(
+        &self,
+        servers: &[ServerConfig],
+        conversations: &[Conversation],
+    ) -> AppResult<()> {
+        for server in servers {
+            validate_server(server)?;
+        }
+        for conversation in conversations {
+            validate_conversation(conversation)?;
+        }
+        let mut tx = self.pool.begin().await?;
+        for server in servers {
+            upsert_server(&mut *tx, server).await?;
+        }
+        for conversation in conversations {
+            upsert_conversation(&mut *tx, conversation).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Upserts a conversation from the IRC session, touching only the fields
+    /// the protocol owns (name, name_key, topic, is_joined).
+    ///
+    /// The session keeps its own in-memory copy of each conversation; user
+    /// settings (translation, display mode, provider, favorite, sort order)
+    /// are written by commands directly to the database, so a session save
+    /// must never overwrite them with its stale copy. A brand-new row is
+    /// inserted with all columns. Returns the row as stored.
+    pub async fn save_conversation_protocol_fields(
+        &self,
+        conversation: &Conversation,
+    ) -> AppResult<Conversation> {
         if conversation.id.trim().is_empty() {
             return Err(AppError::invalid("conversation id is required"));
         }
@@ -627,19 +676,10 @@ impl Storage {
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-                server_id = excluded.server_id,
-                kind = excluded.kind,
                 name = excluded.name,
                 name_key = excluded.name_key,
                 topic = excluded.topic,
                 is_joined = excluded.is_joined,
-                is_favorite = excluded.is_favorite,
-                sort_order = excluded.sort_order,
-                translation_enabled = excluded.translation_enabled,
-                target_lang = excluded.target_lang,
-                display_mode = excluded.display_mode,
-                provider_id = excluded.provider_id,
-                context_enabled = excluded.context_enabled,
                 updated_at = excluded.updated_at
             "#,
         )
@@ -807,7 +847,24 @@ impl Storage {
         limit: u32,
         before: Option<i64>,
     ) -> AppResult<MessagePage> {
-        self.list_messages_inner(conversation_id, limit, before, None)
+        self.list_messages_inner(
+            MessageScope::Conversation(conversation_id),
+            limit,
+            before,
+            None,
+        )
+        .await
+    }
+
+    /// The server buffer: messages that belong to no conversation (server
+    /// notices, MOTD and other numerics, server errors).
+    pub async fn list_server_messages(
+        &self,
+        server_id: &str,
+        limit: u32,
+        before: Option<i64>,
+    ) -> AppResult<MessagePage> {
+        self.list_messages_inner(MessageScope::ServerBuffer(server_id), limit, before, None)
             .await
     }
 
@@ -817,21 +874,30 @@ impl Storage {
         limit: u32,
         cursor: Option<&MessageCursor>,
     ) -> AppResult<MessagePage> {
-        self.list_messages_inner(conversation_id, limit, None, cursor)
-            .await
+        self.list_messages_inner(
+            MessageScope::Conversation(conversation_id),
+            limit,
+            None,
+            cursor,
+        )
+        .await
     }
 
     async fn list_messages_inner(
         &self,
-        conversation_id: &str,
+        scope: MessageScope<'_>,
         limit: u32,
         before: Option<i64>,
         cursor: Option<&MessageCursor>,
     ) -> AppResult<MessagePage> {
         let limit = limit.clamp(1, 500);
+        let (scope_filter, scope_id) = match scope {
+            MessageScope::Conversation(id) => ("m.conversation_id = ?", id),
+            MessageScope::ServerBuffer(id) => ("m.server_id = ? AND m.conversation_id IS NULL", id),
+        };
         let mut sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m {MESSAGE_TRANSLATION_JOIN}
-             WHERE m.conversation_id = ? AND m.is_deleted = 0"
+             WHERE {scope_filter} AND m.is_deleted = 0"
         );
         if cursor.is_some() {
             sql.push_str(" AND (m.received_at < ? OR (m.received_at = ? AND m.id < ?))");
@@ -840,7 +906,7 @@ impl Storage {
         }
         sql.push_str(" ORDER BY m.received_at DESC, m.id DESC LIMIT ?");
 
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(conversation_id);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(scope_id);
         if let Some(cursor) = cursor {
             query = query
                 .bind(cursor.received_at)
@@ -863,7 +929,15 @@ impl Storage {
         Ok(MessagePage { messages, has_more })
     }
 
-    pub async fn search_messages(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
+    /// Full-text search, optionally restricted to one conversation. The
+    /// conversation filter is applied in SQL, before LIMIT, so a scoped
+    /// search returns up to `limit` hits from that conversation.
+    pub async fn search_messages_in(
+        &self,
+        query: &str,
+        conversation_id: Option<&str>,
+        limit: u32,
+    ) -> AppResult<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
@@ -881,12 +955,15 @@ impl Storage {
                 JOIN servers s ON s.id = m.server_id
                 {MESSAGE_TRANSLATION_JOIN}
                 WHERE messages_fts MATCH ? AND m.is_deleted = 0
+                  AND (? IS NULL OR m.conversation_id = ?)
                 ORDER BY m.received_at DESC, m.id DESC
                 LIMIT ?
                 "#
             );
             match sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(fts_query)
+                .bind(conversation_id)
+                .bind(conversation_id)
                 .bind(i64::from(limit))
                 .fetch_all(&self.pool)
                 .await
@@ -901,10 +978,16 @@ impl Storage {
             }
         }
 
-        self.search_messages_like(query, limit).await
+        self.search_messages_like(query, conversation_id, limit)
+            .await
     }
 
-    async fn search_messages_like(&self, query: &str, limit: u32) -> AppResult<Vec<SearchHit>> {
+    async fn search_messages_like(
+        &self,
+        query: &str,
+        conversation_id: Option<&str>,
+        limit: u32,
+    ) -> AppResult<Vec<SearchHit>> {
         let sql = format!(
             r#"
             SELECT {MESSAGE_COLUMNS}, c.name AS conversation_name, s.name AS server_name
@@ -917,6 +1000,7 @@ impl Storage {
                 instr(lower(m.content), lower(?)) > 0
                 OR instr(lower(coalesce(m.sender_nick, '')), lower(?)) > 0
               )
+              AND (? IS NULL OR m.conversation_id = ?)
             ORDER BY m.received_at DESC, m.id DESC
             LIMIT ?
             "#
@@ -924,6 +1008,8 @@ impl Storage {
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(query)
             .bind(query)
+            .bind(conversation_id)
+            .bind(conversation_id)
             .bind(i64::from(limit))
             .fetch_all(&self.pool)
             .await?;
@@ -1362,6 +1448,186 @@ pub fn capabilities_for_kind(kind: ProviderKind) -> ProviderCapabilities {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MessageScope<'a> {
+    Conversation(&'a str),
+    ServerBuffer(&'a str),
+}
+
+fn validate_server(server: &ServerConfig) -> AppResult<()> {
+    if server.id.trim().is_empty() {
+        return Err(AppError::invalid("server id is required"));
+    }
+    if server.host.trim().is_empty() {
+        return Err(AppError::invalid("server host is required"));
+    }
+    if server.nick.trim().is_empty() {
+        return Err(AppError::invalid("server nick is required"));
+    }
+    Ok(())
+}
+
+async fn upsert_server<'c, E>(executor: E, server: &ServerConfig) -> AppResult<()>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
+    // Existing secret refs always win (coalesce in the upsert), so only the
+    // default refs for a new row are computed here.
+    let nick_password_ref = server
+        .has_nick_password
+        .then(|| format!("server/{}/nick_password", server.id));
+    let server_password_ref = server
+        .has_server_password
+        .then(|| format!("server/{}/server_password", server.id));
+    let sasl_password_ref: Option<String> = None;
+
+    let now = now_ms();
+    let alt_nicks = serde_json::to_string(&server.alt_nicks)?;
+    let auto_join_channels = serde_json::to_string(&server.auto_join_channels)?;
+    let encoding = match server.encoding.trim() {
+        "" => default_encoding(),
+        encoding => encoding.to_string(),
+    };
+    let tls_mode = if server.tls { "tls" } else { "none" };
+    sqlx::query(
+        r#"
+        INSERT INTO servers (
+            id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
+            auto_join_channels_json, encoding, username, realname, auth_method,
+            sasl_account, sasl_mechanism,
+            sasl_password_secret_ref, nick_password_secret_ref,
+            server_password_secret_ref, client_cert_path, proxy_id, auto_connect,
+            send_interval_ms, reconnect_policy_json, created_at, updated_at
+        )
+        VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?
+        )
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            host = excluded.host,
+            port = excluded.port,
+            tls_mode = excluded.tls_mode,
+            tls_server_name = excluded.tls_server_name,
+            nick = excluded.nick,
+            alt_nicks_json = excluded.alt_nicks_json,
+            auto_join_channels_json = excluded.auto_join_channels_json,
+            encoding = excluded.encoding,
+            username = excluded.username,
+            realname = excluded.realname,
+            auth_method = excluded.auth_method,
+            sasl_account = excluded.sasl_account,
+            sasl_mechanism = excluded.sasl_mechanism,
+            sasl_password_secret_ref = coalesce(
+                servers.sasl_password_secret_ref,
+                excluded.sasl_password_secret_ref
+            ),
+            nick_password_secret_ref = coalesce(
+                servers.nick_password_secret_ref,
+                excluded.nick_password_secret_ref
+            ),
+            server_password_secret_ref = coalesce(
+                servers.server_password_secret_ref,
+                excluded.server_password_secret_ref
+            ),
+            client_cert_path = excluded.client_cert_path,
+            proxy_id = excluded.proxy_id,
+            auto_connect = excluded.auto_connect,
+            send_interval_ms = excluded.send_interval_ms,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(&server.id)
+    .bind(&server.name)
+    .bind(&server.host)
+    .bind(i64::from(server.port))
+    .bind(tls_mode)
+    .bind(&server.tls_server_name)
+    .bind(&server.nick)
+    .bind(alt_nicks)
+    .bind(auto_join_channels)
+    .bind(encoding)
+    .bind(&server.username)
+    .bind(&server.realname)
+    .bind(auth_method_str(server.auth_method))
+    .bind(&server.sasl_account)
+    .bind(&server.sasl_mechanism)
+    .bind(sasl_password_ref)
+    .bind(nick_password_ref)
+    .bind(server_password_ref)
+    .bind(&server.client_cert_path)
+    .bind(&server.proxy_id)
+    .bind(i64::from(server.auto_connect))
+    .bind(i64::from(crate::models::clamp_send_interval_ms(
+        server.send_interval_ms,
+    )))
+    .bind(now)
+    .bind(now)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+fn validate_conversation(conversation: &Conversation) -> AppResult<()> {
+    if conversation.id.trim().is_empty() {
+        return Err(AppError::invalid("conversation id is required"));
+    }
+    if conversation.server_id.trim().is_empty() {
+        return Err(AppError::invalid("conversation server id is required"));
+    }
+    Ok(())
+}
+
+async fn upsert_conversation<'c, E>(executor: E, conversation: &Conversation) -> AppResult<()>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
+    let now = now_ms();
+    sqlx::query(
+        r#"
+        INSERT INTO conversations (
+            id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
+            sort_order, translation_enabled, target_lang, display_mode, provider_id,
+            context_enabled, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            server_id = excluded.server_id,
+            kind = excluded.kind,
+            name = excluded.name,
+            name_key = excluded.name_key,
+            topic = excluded.topic,
+            is_joined = excluded.is_joined,
+            is_favorite = excluded.is_favorite,
+            sort_order = excluded.sort_order,
+            translation_enabled = excluded.translation_enabled,
+            target_lang = excluded.target_lang,
+            display_mode = excluded.display_mode,
+            provider_id = excluded.provider_id,
+            context_enabled = excluded.context_enabled,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(&conversation.id)
+    .bind(&conversation.server_id)
+    .bind(conversation_kind_str(conversation.kind))
+    .bind(&conversation.name)
+    .bind(&conversation.name_key)
+    .bind(&conversation.topic)
+    .bind(i64::from(conversation.is_joined))
+    .bind(i64::from(conversation.is_favorite))
+    .bind(conversation.sort_order)
+    .bind(i64::from(conversation.translation_enabled))
+    .bind(&conversation.target_lang)
+    .bind(display_mode_str(conversation.display_mode))
+    .bind(&conversation.provider_id)
+    .bind(i64::from(conversation.context_enabled))
+    .bind(now)
+    .bind(now)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
     let alt_nicks_json: String = row.try_get("alt_nicks_json")?;
     let alt_nicks: Vec<String> = serde_json::from_str(&alt_nicks_json)?;
@@ -1393,6 +1659,11 @@ fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
         auto_connect: row.try_get::<i64, _>("auto_connect")? != 0,
         client_cert_path: row.try_get("client_cert_path")?,
         proxy_id: row.try_get("proxy_id")?,
+        send_interval_ms: crate::models::clamp_send_interval_ms(
+            row.try_get::<i64, _>("send_interval_ms")?
+                .try_into()
+                .unwrap_or(0),
+        ),
     })
 }
 
@@ -1414,6 +1685,41 @@ fn row_to_proxy_record(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyRecord> 
     })
 }
 
+/// RFC 1459 case folding for one character.
+fn irc_fold(ch: char) -> char {
+    match ch {
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        '~' => '^',
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn is_nick_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || "_-[]\\`^{}|".contains(ch)
+}
+
+/// Whether `content` mentions `nick` as a whole word (mirrors `isMentioned`
+/// in src/lib/irc.ts): the match may not touch another nickname character.
+pub(crate) fn is_mentioned(content: &str, nick: &str) -> bool {
+    if nick.is_empty() || content.is_empty() {
+        return false;
+    }
+    let haystack: Vec<char> = content.chars().map(irc_fold).collect();
+    let needle: Vec<char> = nick.chars().map(irc_fold).collect();
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    (0..=haystack.len() - needle.len()).any(|start| {
+        haystack[start..start + needle.len()] == needle[..]
+            && (start == 0 || !is_nick_char(haystack[start - 1]))
+            && haystack
+                .get(start + needle.len())
+                .is_none_or(|&next| !is_nick_char(next))
+    })
+}
+
 fn row_to_proxy(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyConfig> {
     row_to_proxy_record(row).map(|record| record.config)
 }
@@ -1431,7 +1737,12 @@ fn row_to_conversation(row: &sqlx::sqlite::SqliteRow) -> AppResult<Conversation>
         is_joined: row.try_get::<i64, _>("is_joined")? != 0,
         is_favorite: row.try_get::<i64, _>("is_favorite")? != 0,
         sort_order: row.try_get("sort_order")?,
-        unread_count: 0,
+        unread_count: row
+            .try_get::<Option<i64>, _>("unread_count")
+            .ok()
+            .flatten()
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap_or(0),
         mention_count: 0,
         translation_enabled: row.try_get::<i64, _>("translation_enabled")? != 0,
         target_lang: row.try_get("target_lang")?,
@@ -1725,6 +2036,7 @@ mod tests {
             auto_connect: true,
             client_cert_path: None,
             proxy_id: None,
+            send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
         }
     }
 
@@ -2117,15 +2429,42 @@ mod tests {
         assert_eq!(cursor_page.messages.len(), 1);
         assert_eq!(cursor_page.messages[0].id, "message-1");
 
-        let english = storage.search_messages("hello", 10).await.expect("search");
+        let english = storage
+            .search_messages_in("hello", None, 10)
+            .await
+            .expect("search");
         assert_eq!(english.len(), 2);
         let chinese = storage
-            .search_messages("世界", 10)
+            .search_messages_in("世界", None, 10)
             .await
             .expect("search zh");
         assert_eq!(chinese.len(), 1);
         assert_eq!(chinese[0].message.id, "message-2");
         assert_eq!(chinese[0].conversation_name, "#rust");
+
+        // Conversation-scoped search filters in SQL (FTS and LIKE paths).
+        let scoped = storage
+            .search_messages_in("hello", Some("conversation-1"), 1)
+            .await
+            .expect("scoped search");
+        assert_eq!(scoped.len(), 1);
+        let elsewhere = storage
+            .search_messages_in("hello", Some("other-conversation"), 10)
+            .await
+            .expect("scoped search elsewhere");
+        assert!(elsewhere.is_empty());
+        let scoped_like = storage
+            .search_messages_in("世界", Some("conversation-1"), 10)
+            .await
+            .expect("scoped like search");
+        assert_eq!(scoped_like.len(), 1);
+        assert!(
+            storage
+                .search_messages_in("世界", Some("other-conversation"), 10)
+                .await
+                .expect("scoped like elsewhere")
+                .is_empty()
+        );
 
         let translation = TranslationView {
             status: TranslationStatus::Success,
@@ -2209,6 +2548,250 @@ mod tests {
         .await
         .expect("usage row");
         assert_eq!((characters, requests, errors), (15, 2, 1));
+    }
+
+    #[tokio::test]
+    async fn server_buffer_lists_only_conversationless_messages_of_that_server() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-a"))
+            .await
+            .expect("server a");
+        storage
+            .save_server(&sample_server("server-b"))
+            .await
+            .expect("server b");
+        storage
+            .save_conversation(&sample_conversation("server-a", None))
+            .await
+            .expect("conversation");
+        let mut in_channel = sample_message("in-channel", 100, "channel text");
+        in_channel.server_id = "server-a".to_string();
+        in_channel.conversation_id = Some("conversation-1".to_string());
+        storage
+            .insert_message(&in_channel)
+            .await
+            .expect("channel msg");
+        for (id, server, timestamp) in [
+            ("motd-1", "server-a", 110),
+            ("motd-2", "server-a", 120),
+            ("other", "server-b", 130),
+        ] {
+            let mut message = sample_message(id, timestamp, id);
+            message.server_id = server.to_string();
+            message.conversation_id = None;
+            message.kind = MessageKind::Server;
+            storage.insert_message(&message).await.expect("server msg");
+        }
+
+        let page = storage
+            .list_server_messages("server-a", 10, None)
+            .await
+            .expect("server buffer");
+        let ids = page
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["motd-2", "motd-1"]);
+        assert!(!page.has_more);
+
+        let older = storage
+            .list_server_messages("server-a", 1, Some(120))
+            .await
+            .expect("older page");
+        assert_eq!(older.messages.len(), 1);
+        assert_eq!(older.messages[0].id, "motd-1");
+    }
+
+    #[tokio::test]
+    async fn unread_and_mention_counts_follow_the_persisted_read_marker() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        storage
+            .save_conversation(&sample_conversation("server-1", None))
+            .await
+            .expect("conversation");
+        for (id, timestamp, content, own) in [
+            ("m1", 100, "hello", false),
+            ("m2", 200, "tester: ping", false),
+            ("m3", 300, "kebabtester is not a mention", false),
+            ("m4", 400, "my own line", true),
+        ] {
+            let mut message = sample_message(id, timestamp, content);
+            message.is_own = own;
+            message.server_msgid = None;
+            storage.insert_message(&message).await.expect("message");
+        }
+
+        let conversation = storage
+            .get_conversation("conversation-1")
+            .await
+            .expect("get")
+            .expect("exists");
+        assert_eq!(conversation.unread_count, 3, "own lines never count");
+        assert_eq!(conversation.mention_count, 1);
+
+        storage
+            .mark_conversation_read("conversation-1", Some(200))
+            .await
+            .expect("mark read");
+        let listed = storage.list_conversations().await.expect("list");
+        assert_eq!(listed[0].unread_count, 1);
+        assert_eq!(listed[0].mention_count, 0);
+
+        // The marker never moves backwards.
+        storage
+            .mark_conversation_read("conversation-1", Some(50))
+            .await
+            .expect("stale mark");
+        let listed = storage.list_conversations().await.expect("list");
+        assert_eq!(listed[0].unread_count, 1);
+
+        storage
+            .mark_conversation_read("conversation-1", None)
+            .await
+            .expect("mark all read");
+        let listed = storage.list_conversations().await.expect("list");
+        assert_eq!(listed[0].unread_count, 0);
+
+        let missing = storage.mark_conversation_read("nope", None).await;
+        assert!(missing.is_err());
+    }
+
+    #[tokio::test]
+    async fn favorite_is_persisted_and_survives_protocol_upserts() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        let conversation = sample_conversation("server-1", None);
+        storage
+            .save_conversation(&conversation)
+            .await
+            .expect("conversation");
+
+        let updated = storage
+            .set_conversation_favorite("conversation-1", true)
+            .await
+            .expect("favorite");
+        assert!(updated.is_favorite);
+        assert!(
+            storage
+                .set_conversation_favorite("missing", true)
+                .await
+                .is_err()
+        );
+
+        // A session save of its stale in-memory copy keeps the favorite.
+        storage
+            .save_conversation_protocol_fields(&conversation)
+            .await
+            .expect("protocol save");
+        let listed = storage.list_conversations().await.expect("list");
+        assert!(listed[0].is_favorite);
+    }
+
+    #[test]
+    fn mention_matching_uses_whole_nick_words_and_irc_case_folding() {
+        assert!(is_mentioned("thanks bob.", "bob"));
+        assert!(is_mentioned("BOB: hi", "bob"));
+        assert!(is_mentioned("bob's turn", "bob"));
+        assert!(!is_mentioned("kebob", "bob"));
+        assert!(!is_mentioned("bobby", "bob"));
+        assert!(is_mentioned("hi {away}", "[Away]"));
+        assert!(!is_mentioned("", "bob"));
+        assert!(!is_mentioned("bob", ""));
+    }
+
+    #[tokio::test]
+    async fn workspace_import_is_all_or_nothing() {
+        let (_directory, storage) = test_storage().await;
+        let first = sample_conversation("server-a", None);
+        let mut clash = sample_conversation("server-a", None);
+        clash.id = "conversation-2".to_string();
+        // Same (server, kind, name_key) as `first`: violates UNIQUE.
+        let error = storage
+            .import_workspace(&[sample_server("server-a")], &[first.clone(), clash])
+            .await
+            .expect_err("conflicting conversations must fail");
+        assert!(!error.message.is_empty());
+        assert!(storage.list_servers().await.expect("servers").is_empty());
+        assert!(
+            storage
+                .list_conversations()
+                .await
+                .expect("conversations")
+                .is_empty()
+        );
+
+        storage
+            .import_workspace(&[sample_server("server-a")], &[first])
+            .await
+            .expect("clean import");
+        assert_eq!(storage.list_servers().await.expect("servers").len(), 1);
+        assert_eq!(
+            storage
+                .list_conversations()
+                .await
+                .expect("conversations")
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn session_protocol_save_keeps_user_settings() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        // Session creates the row (inserts every column).
+        let stale = sample_conversation("server-1", None);
+        storage
+            .save_conversation_protocol_fields(&stale)
+            .await
+            .expect("insert");
+
+        // The user changes settings via commands.
+        storage
+            .update_conversation_translation(
+                "conversation-1",
+                false,
+                Some("ja"),
+                "translated",
+                None,
+                true,
+            )
+            .await
+            .expect("update translation");
+        storage
+            .reorder_conversations("server-1", &["conversation-1".to_string()])
+            .await
+            .expect("reorder");
+
+        // The session later saves its stale copy with a new topic / joined flag.
+        let mut update = stale.clone();
+        update.topic = Some("New topic".to_string());
+        update.is_joined = false;
+        update.sort_order = 42;
+        let stored = storage
+            .save_conversation_protocol_fields(&update)
+            .await
+            .expect("protocol save");
+
+        assert_eq!(stored.topic.as_deref(), Some("New topic"));
+        assert!(!stored.is_joined);
+        assert!(!stored.translation_enabled);
+        assert_eq!(stored.target_lang.as_deref(), Some("ja"));
+        assert_eq!(stored.display_mode, DisplayMode::Translated);
+        assert!(stored.context_enabled);
+        assert_eq!(stored.sort_order, 0);
     }
 
     #[tokio::test]

@@ -36,6 +36,8 @@ export type MessageListItem =
 interface BuildMessageItemsOptions {
   collapseSystem?: boolean;
   groupWindowMs?: number;
+  /** Max gap between consecutive system events folded into one group. */
+  systemGroupWindowMs?: number;
 }
 
 export function isSystemMessage(message: Message): boolean {
@@ -44,7 +46,11 @@ export function isSystemMessage(message: Message): boolean {
 
 export function buildMessageItems(
   messages: Message[],
-  { collapseSystem = true, groupWindowMs = 5 * 60_000 }: BuildMessageItemsOptions = {},
+  {
+    collapseSystem = true,
+    groupWindowMs = 5 * 60_000,
+    systemGroupWindowMs = 10 * 60_000,
+  }: BuildMessageItemsOptions = {},
 ): MessageListItem[] {
   const items: MessageListItem[] = [];
   let previousDate = "";
@@ -70,7 +76,12 @@ export function buildMessageItems(
     if (isSystemMessage(message)) {
       if (collapseSystem) {
         const previous = items.at(-1);
-        if (previous?.type === "system" && currentDate === previousDate) {
+        const lastInGroup = previous?.type === "system" ? previous.messages.at(-1) : undefined;
+        if (
+          previous?.type === "system" &&
+          lastInGroup &&
+          message.timestamp - lastInGroup.timestamp <= systemGroupWindowMs
+        ) {
           previous.messages.push(message);
         } else {
           items.push({

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
@@ -11,8 +11,34 @@ import { DateSeparator } from "@/components/chat/date-separator";
 import { MessageItem } from "@/components/chat/message-item";
 import { SystemMessage } from "@/components/chat/system-message";
 import { buildMessageItems, isSystemMessage, messageMatchesQuery } from "@/lib/message-grouping";
-import { useChatStore } from "@/stores/chat-store";
+import { scrollBehavior } from "@/lib/motion";
+import { useChatStore, type UnreadAnchor } from "@/stores/chat-store";
 import type { Conversation, Message } from "@/types/ipc";
+
+/** Index of the first item at/after an unread anchor, or -1. */
+function anchorIndex(items: ReturnType<typeof buildMessageItems>, anchor: UnreadAnchor | null) {
+  if (!anchor) return -1;
+  const exact = items.findIndex(
+    (item) => item.type === "message" && item.message.id === anchor.messageId,
+  );
+  if (exact !== -1) return exact;
+  return items.findIndex(
+    (item) => item.type === "message" && item.message.timestamp >= anchor.timestamp,
+  );
+}
+
+function UnreadDivider() {
+  return (
+    <div
+      className="flex items-center gap-2 px-5 pb-1 pt-2"
+      role="separator"
+      aria-label="以下为新消息"
+    >
+      <span className="h-px flex-1 bg-[var(--red)] opacity-70" />
+      <span className="text-[11px] font-semibold text-[var(--red)]">新消息</span>
+    </div>
+  );
+}
 
 interface MessageListProps {
   conversation: Conversation;
@@ -32,16 +58,21 @@ export function MessageList({
   onQuote,
 }: MessageListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const restoreAnchor = useRef<{ key: string | number | bigint; delta: number } | null>(null);
   const previousConversation = useRef(conversation.id);
   const [showJump, setShowJump] = useState(false);
-  const [atBottom, setAtBottom] = useState(true);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [showUnreadJump, setShowUnreadJump] = useState(false);
+  const [nearTop, setNearTop] = useState(false);
+  const scrollFrame = useRef<number | null>(null);
 
   const hasMore = useChatStore(
     (state) => state.hasMoreByConversation[conversation.id] ?? false,
   );
-  const loadingOlder = useChatStore((state) => state.loadingOlder);
+  const loadingOlder = useChatStore(
+    (state) => state.loadingOlderByConversation[conversation.id] ?? false,
+  );
   const loadOlderMessages = useChatStore((state) => state.loadOlderMessages);
   const unreadAnchor = useChatStore(
     (state) =>
@@ -64,17 +95,30 @@ export function MessageList({
     () => buildMessageItems(visibleMessages, { collapseSystem: true }),
     [visibleMessages],
   );
-  const unreadIndex = useMemo(() => {
-    if (!unreadAnchor) return -1;
-    const exact = items.findIndex(
-      (item) => item.type === "message" && item.message.id === unreadAnchor.messageId,
-    );
-    if (exact !== -1) return exact;
-    return items.findIndex(
-      (item) =>
-        item.type === "message" && item.message.timestamp >= unreadAnchor.timestamp,
-    );
-  }, [items, unreadAnchor]);
+  const unreadIndex = useMemo(() => anchorIndex(items, unreadAnchor), [items, unreadAnchor]);
+
+  // The "new messages" divider is captured when the conversation is entered
+  // (or when unread messages first arrive while it is open but unfocused)
+  // and stays put while reading, even after the jump button clears the anchor.
+  const [divider, setDivider] = useState<{
+    conversationId: string;
+    anchor: UnreadAnchor | null;
+  }>(() => ({ conversationId: conversation.id, anchor: unreadAnchor }));
+  useEffect(() => {
+    setDivider((current) => {
+      if (current.conversationId !== conversation.id) {
+        return { conversationId: conversation.id, anchor: unreadAnchor };
+      }
+      if (unreadAnchor && !current.anchor) return { ...current, anchor: unreadAnchor };
+      return current;
+    });
+  }, [conversation.id, unreadAnchor]);
+  const dividerAnchor =
+    divider.conversationId === conversation.id ? divider.anchor : unreadAnchor;
+  const dividerIndex = useMemo(
+    () => (searchQuery.trim() ? -1 : anchorIndex(items, dividerAnchor)),
+    [dividerAnchor, items, searchQuery],
+  );
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -98,17 +142,18 @@ export function MessageList({
     if (!element) return;
     element.scrollTo({
       top: element.scrollHeight,
-      behavior: smooth ? "smooth" : "auto",
+      behavior: scrollBehavior(smooth),
     });
     stickToBottom.current = true;
-    setAtBottom(true);
     setShowJump(false);
+    setShowUnreadJump(false);
   }, []);
 
   const scrollToUnread = useCallback(() => {
     if (unreadIndex < 0) return;
     virtualizer.scrollToIndex(unreadIndex, { align: "start" });
     stickToBottom.current = false;
+    setShowUnreadJump(false);
     clearUnreadAnchor(conversation.id);
   }, [clearUnreadAnchor, conversation.id, unreadIndex, virtualizer]);
 
@@ -119,45 +164,127 @@ export function MessageList({
 
     const frame = window.requestAnimationFrame(() => {
       if (stickToBottom.current || conversationChanged) scrollToBottom();
+      // Content may not fill the viewport yet: refresh overlay state.
+      updateScrollStateRef.current();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [conversation.id, items.length, scrollToBottom]);
 
+  // Keep pinned to the bottom when either the viewport or the content
+  // changes size (e.g. a translation arrives and grows the last message).
+  // Observing only the scroll container missed content growth.
   useEffect(() => {
     const element = parentRef.current;
+    const content = contentRef.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (!stickToBottom.current) return;
       window.requestAnimationFrame(() => scrollToBottom());
     });
     observer.observe(element);
+    if (content) observer.observe(content);
     return () => observer.disconnect();
   }, [scrollToBottom]);
 
+  const totalSize = virtualizer.getTotalSize();
   useEffect(() => {
-    if (!searchQuery.trim() || items.length === 0) return;
+    if (!stickToBottom.current) return;
     const frame = window.requestAnimationFrame(() => {
-      virtualizer.scrollToIndex(0, { align: "start" });
+      if (stickToBottom.current) scrollToBottom();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [items.length, searchQuery]);
+  }, [scrollToBottom, totalSize]);
 
-  const handleScroll = () => {
+  // Restore the reading position after older messages are prepended, so the
+  // view does not jump to the top of the newly loaded batch.
+  const loadOlder = useCallback(async () => {
+    const element = parentRef.current;
+    if (!element || loadingOlder || !hasMore) return;
+    const first = virtualizer
+      .getVirtualItems()
+      .find((virtualItem) => virtualItem.end > element.scrollTop);
+    restoreAnchor.current = first
+      ? { key: first.key, delta: element.scrollTop - first.start }
+      : null;
+    stickToBottom.current = false;
+    await loadOlderMessages(conversation.id);
+  }, [conversation.id, hasMore, loadOlderMessages, loadingOlder, virtualizer]);
+
+  useLayoutEffect(() => {
+    const anchor = restoreAnchor.current;
+    if (!anchor) return;
+    const index = items.findIndex((item) => item.key === anchor.key);
+    if (index < 0) return;
+    restoreAnchor.current = null;
+    if (index === 0) return;
+    const offset = virtualizer.getOffsetForIndex(index, "start")?.[0];
+    if (offset == null) return;
+    virtualizer.scrollToOffset(offset + anchor.delta);
+  }, [items, virtualizer]);
+
+  useEffect(() => {
+    restoreAnchor.current = null;
+  }, [conversation.id]);
+
+  // Jump to the newest hit when the query changes, but not on every new
+  // message while searching (that kept yanking the view back).
+  const itemCountRef = useRef(items.length);
+  itemCountRef.current = items.length;
+  useEffect(() => {
+    if (!searchQuery.trim()) return;
+    const frame = window.requestAnimationFrame(() => {
+      const last = itemCountRef.current - 1;
+      if (last < 0) return;
+      virtualizer.scrollToIndex(last, { align: "end" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [searchQuery, virtualizer]);
+
+  // Only booleans go into state, and at most once per frame: storing the raw
+  // scrollTop re-rendered the whole list on every scroll event.
+  const updateScrollState = useCallback(() => {
     const element = parentRef.current;
     if (!element) return;
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    stickToBottom.current = distance < 90;
+    const bottom = distance < 90;
+    stickToBottom.current = bottom;
     setShowJump(distance > 220);
-    setAtBottom(distance < 90);
-    setScrollTop(element.scrollTop);
+    setNearTop(element.scrollTop < 160);
+    const unreadOffset =
+      unreadIndex >= 0
+        ? (virtualizer.getOffsetForIndex(unreadIndex, "start")?.[0] ?? null)
+        : null;
+    setShowUnreadJump(
+      !bottom && unreadOffset !== null && unreadOffset < element.scrollTop - 1,
+    );
+    // Auto-load older history when the user scrolls near the top.
+    if (element.scrollTop < 120 && hasMore && !loadingOlder && !searchQuery.trim()) {
+      void loadOlder();
+    }
+  }, [hasMore, loadOlder, loadingOlder, searchQuery, unreadIndex, virtualizer]);
+
+  const updateScrollStateRef = useRef(updateScrollState);
+  updateScrollStateRef.current = updateScrollState;
+
+  const handleScroll = () => {
+    if (scrollFrame.current !== null) return;
+    scrollFrame.current = window.requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      updateScrollState();
+    });
   };
 
-  const unreadOffset =
-    unreadIndex >= 0
-      ? (virtualizer.getOffsetForIndex(unreadIndex, "start")?.[0] ?? null)
-      : null;
-  const showUnreadJump =
-    !atBottom && unreadOffset !== null && unreadOffset < scrollTop - 1;
+  useEffect(
+    () => () => {
+      if (scrollFrame.current !== null) window.cancelAnimationFrame(scrollFrame.current);
+    },
+    [],
+  );
+
+  // The unread target can change without a scroll (anchor cleared, list grew).
+  useEffect(() => {
+    if (unreadIndex < 0) setShowUnreadJump(false);
+  }, [unreadIndex]);
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -165,29 +292,14 @@ export function MessageList({
         ref={parentRef}
         className="scroll-thin absolute inset-0 overflow-y-auto overscroll-contain"
         onScroll={handleScroll}
-        role="log"
+        role="region"
         aria-label={`${conversation.name} 的消息`}
-        aria-live="polite"
+        tabIndex={0}
       >
-        {hasMore ? (
-          <div className="sticky top-0 z-10 flex justify-center py-2">
-            <button
-              type="button"
-              className="ui-text-button h-6 bg-[var(--bg-elevated)] px-2.5 text-[10.5px] shadow-sm"
-              disabled={loadingOlder}
-              onClick={() => void loadOlderMessages(conversation.id)}
-            >
-              {loadingOlder ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : null}
-              {loadingOlder ? "正在加载…" : "加载更早消息"}
-            </button>
-          </div>
-        ) : null}
-
         <div
+          ref={contentRef}
           style={{
-            height: `${virtualizer.getTotalSize()}px`,
+            height: `${totalSize}px`,
             position: "relative",
             width: "100%",
           }}
@@ -209,6 +321,7 @@ export function MessageList({
                   transform: `translateY(${virtualItem.start}px)`,
                 }}
               >
+                {virtualItem.index === dividerIndex ? <UnreadDivider /> : null}
                 {item.type === "date" ? (
                   <DateSeparator label={item.label} timestamp={item.timestamp} />
                 ) : item.type === "system" ? (
@@ -217,7 +330,7 @@ export function MessageList({
                   <MessageItem
                     message={item.message}
                     conversation={conversation}
-                    grouped={item.grouped}
+                    grouped={item.grouped && virtualItem.index !== dividerIndex}
                     ownNick={ownNick}
                     onQuote={onQuote}
                   />
@@ -256,6 +369,32 @@ export function MessageList({
           </div>
         ) : null}
       </div>
+
+      {/* Soft fade under the header so a half-scrolled message does not
+          look clipped by the topic bar. */}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-gradient-to-b from-[var(--bg-main)] to-transparent"
+        aria-hidden="true"
+      />
+
+      {/* Floating overlay outside the scroll container: a sticky element
+          inside it added ~40px before the virtual rows that the virtualizer
+          did not know about, offsetting scrollToIndex and the unread jump. */}
+      {hasMore && (nearTop || loadingOlder) ? (
+        <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center">
+          <button
+            type="button"
+            className="ui-text-button pointer-events-auto h-6 bg-[var(--bg-elevated)] px-2.5 text-[10.5px] shadow-sm"
+            disabled={loadingOlder}
+            onClick={() => void loadOlder()}
+          >
+            {loadingOlder ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : null}
+            {loadingOlder ? "正在加载…" : "加载更早消息"}
+          </button>
+        </div>
+      ) : null}
 
       {showUnreadJump || showJump ? (
         <div className="absolute bottom-4 right-5 z-20 flex flex-col items-end gap-2">

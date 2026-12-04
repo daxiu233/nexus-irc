@@ -51,6 +51,19 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+/// Decodes one inbound IRC line without ever failing on encoding.
+///
+/// IRC has no mandated encoding and many networks still carry latin-1/CP1252
+/// text, so a non-UTF-8 byte from any remote user must not tear down the
+/// connection. Valid UTF-8 is used as-is; anything else is decoded as
+/// ISO-8859-1, which maps every byte to a char and therefore never fails.
+pub fn decode_line(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes.iter().map(|&byte| char::from(byte)).collect(),
+    }
+}
+
 impl Decoder for IrcLineCodec {
     type Item = String;
     type Error = io::Error;
@@ -70,11 +83,9 @@ impl Decoder for IrcLineCodec {
             }
 
             if std::ptr::eq(self.encoding, encoding_rs::UTF_8) {
-                return std::str::from_utf8(&frame)
-                    .map(|line| Some(line.to_string()))
-                    .map_err(|error| {
-                        invalid_data(format!("inbound IRC line is not valid UTF-8: {error}"))
-                    });
+                // Invalid UTF-8 falls back to Latin-1 instead of failing the
+                // read, which would drop the whole connection.
+                return Ok(Some(decode_line(&frame)));
             }
 
             let (line, _) = self.encoding.decode_without_bom_handling(&frame);
@@ -181,8 +192,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_utf8() {
-        assert!(decode(&[0xff, b'\n']).is_err());
+    fn decodes_invalid_utf8_as_latin1_instead_of_failing() {
+        assert_eq!(decode(&[0xff, b'\n']).unwrap(), Some("\u{ff}".to_string()));
+        let line = b":bob PRIVMSG #x :caf\xe9 cr\xe8me\r\n";
+        assert_eq!(
+            decode(line).unwrap(),
+            Some(":bob PRIVMSG #x :caf\u{e9} cr\u{e8}me".to_string())
+        );
+    }
+
+    #[test]
+    fn invalid_line_does_not_poison_following_lines() {
+        let mut codec = IrcLineCodec::new("utf-8").unwrap();
+        let mut buf = BytesMut::from(&b"PRIVMSG #x :\xc3\r\nPING :ok\r\n"[..]);
+        assert_eq!(
+            codec.decode(&mut buf).unwrap(),
+            Some("PRIVMSG #x :\u{c3}".to_string())
+        );
+        assert_eq!(
+            codec.decode(&mut buf).unwrap(),
+            Some("PING :ok".to_string())
+        );
+        assert_eq!(codec.decode(&mut buf).unwrap(), None);
     }
 
     #[test]

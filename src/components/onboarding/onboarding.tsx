@@ -34,6 +34,8 @@ import { languageLabel, providerKindLabel } from "@/lib/provider";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
+import { useFocusTrap } from "@/hooks/use-focus-trap";
+import { DEFAULT_SEND_INTERVAL_MS } from "@/components/settings/send-rate-settings";
 import type {
   ConnectionTestResult,
   ProxyConfig,
@@ -208,6 +210,7 @@ export function Onboarding() {
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const headingRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -403,6 +406,8 @@ export function Onboarding() {
       clientCertPath:
         auth === "sasl_external" ? clientCertPath.trim() || null : null,
       proxyId: proxyId || null,
+      sendIntervalMs:
+        existingServer?.config.sendIntervalMs ?? DEFAULT_SEND_INTERVAL_MS,
       autoJoinChannels: normalizeAutoJoinChannels(autoJoinInput),
       encoding,
     };
@@ -590,13 +595,24 @@ export function Onboarding() {
     { label: "翻译", value: translationSummary },
   ];
 
+  useFocusTrap(shellRef);
+
   return (
     <div
+      ref={shellRef}
       className="onboarding-shell outline-none"
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-step-title"
     >
+      {/* The overlay covers the title bar; keep the window draggable. */}
+      <div
+        className="absolute inset-x-0 top-0 z-10"
+        style={{ height: "var(--titlebar-height)" }}
+        data-tauri-drag-region
+        aria-hidden="true"
+      />
       <aside className="relative hidden w-[34%] min-w-[320px] max-w-[390px] flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-8 py-8 lg:flex">
         <div className="flex items-center gap-2.5">
           <span className="grid h-9 w-9 place-items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--accent)] shadow-sm">
@@ -1642,8 +1658,14 @@ export function Onboarding() {
         <footer className="flex min-h-[68px] flex-none items-center border-t border-[var(--border-subtle)] px-5 sm:px-8">
           <button
             type="button"
-            className="ui-text-button h-9 disabled:opacity-45"
+            className={
+              safeStep === 0
+                ? "ui-text-button invisible h-9"
+                : "ui-text-button h-9 disabled:opacity-45"
+            }
             data-variant="ghost"
+            aria-hidden={safeStep === 0 || undefined}
+            tabIndex={safeStep === 0 ? -1 : undefined}
             disabled={safeStep === 0 || finishing}
             onClick={() => setStep(Math.max(0, safeStep - 1))}
           >

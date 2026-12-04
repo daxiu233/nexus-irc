@@ -117,7 +117,7 @@ export function ProxySettings() {
       });
       useChatStore.getState().updateServerConfig(updated);
       pushToast(
-        proxyId ? "代理已绑定，重新连接后生效" : "已切换为直连，重新连接后生效",
+        proxyId ? "代理已绑定，已连接的网络会自动重连" : "已切换为直连，已连接的网络会自动重连",
         "success",
       );
     } catch (error) {

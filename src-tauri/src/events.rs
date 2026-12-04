@@ -22,6 +22,13 @@ pub enum AppEvent {
     MessageUpdated {
         message: Message,
     },
+    /// Internal: a freshly received message has been written to the database.
+    /// Work that needs the stored row (auto-translation) listens for this
+    /// instead of `MessageCreated`, which fires before the write. Not
+    /// forwarded to the webview.
+    MessagePersisted {
+        message: Message,
+    },
     TranslationUpdated {
         message_id: String,
         translation: TranslationView,
@@ -29,9 +36,18 @@ pub enum AppEvent {
     ConversationUpdated {
         conversation: Conversation,
     },
+    /// Full member list: NAMES completed, own JOIN/PART/KICK, disconnect.
     MembersUpdated {
         conversation_id: String,
         members: Vec<Member>,
+    },
+    /// Incremental change from JOIN/PART/QUIT/KICK/NICK/MODE/AWAY/ACCOUNT.
+    /// Apply `removed` (nick keys) first, then `upserted`, so a NICK change
+    /// is a removal of the old key plus an upsert of the new one.
+    MembersDelta {
+        conversation_id: String,
+        upserted: Vec<Member>,
+        removed: Vec<String>,
     },
     ProviderHealthChanged {
         health: ProviderHealth,
@@ -93,6 +109,19 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                             "irc://members",
                             json!({ "conversationId": conversation_id, "members": members }),
                         ),
+                        AppEvent::MessagePersisted { .. } => Ok(()),
+                        AppEvent::MembersDelta {
+                            conversation_id,
+                            upserted,
+                            removed,
+                        } => app.emit(
+                            "irc://members-delta",
+                            json!({
+                                "conversationId": conversation_id,
+                                "upserted": upserted,
+                                "removed": removed
+                            }),
+                        ),
                         AppEvent::ProviderHealthChanged { health } => {
                             app.emit("translation://provider-health", health)
                         }
@@ -115,6 +144,11 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "app event listener lagged");
+                    // Dropped member deltas would leave the UI's lists out of
+                    // sync; ask it to reload them from the database.
+                    if let Err(error) = app.emit("irc://members-resync", ()) {
+                        tracing::warn!(%error, "failed to emit members resync");
+                    }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }

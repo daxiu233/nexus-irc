@@ -68,6 +68,9 @@ impl IrcManager {
 
         let connector = self.connector_for(&config).await?;
         let status = StatusSink::new(config.id.clone(), self.events.clone());
+        // Set before spawning: the session task owns the status from here on,
+        // and setting it afterwards could overwrite an early Error/Disconnected.
+        status.set(ConnectionState::Connecting, None);
         let handle = SessionHandle::spawn(
             config.clone(),
             Arc::clone(&self.storage),
@@ -93,7 +96,6 @@ impl IrcManager {
             handle.stop().await;
             return Ok(());
         }
-        status.set(ConnectionState::Connecting, None);
         Ok(())
     }
 
@@ -130,6 +132,40 @@ impl IrcManager {
         };
 
         Ok(Arc::new(ProxyConnector::new(record.config, password)))
+    }
+
+    /// Applies an edited server config to a running session: when anything the
+    /// connection depends on changed, the session is restarted with the new
+    /// config (`connect` alone returns early while already connected).
+    /// Returns whether a reconnect happened.
+    pub async fn apply_updated_config(
+        &self,
+        previous: &ServerConfig,
+        updated: ServerConfig,
+    ) -> AppResult<bool> {
+        if !requires_reconnect(previous, &updated) {
+            return Ok(false);
+        }
+        let running = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&updated.id)
+            .is_some_and(|session| {
+                matches!(
+                    session.snapshot().state,
+                    ConnectionState::Connecting
+                        | ConnectionState::Authenticating
+                        | ConnectionState::Connected
+                        | ConnectionState::Reconnecting
+                )
+            });
+        if !running {
+            return Ok(false);
+        }
+        self.disconnect(&updated.id).await?;
+        self.connect(updated).await?;
+        Ok(true)
     }
 
     pub async fn test_connection(&self, config: ServerConfig) -> AppResult<ConnectionTestResult> {
@@ -217,6 +253,19 @@ impl IrcManager {
     }
 }
 
+/// Whether a config edit affects the live connection. The display name and
+/// the auto-connect flag do not; every other field (address, TLS, identity,
+/// auth, proxy, flood control, and any field added later) does.
+fn requires_reconnect(previous: &ServerConfig, updated: &ServerConfig) -> bool {
+    let comparable = |config: &ServerConfig| {
+        let mut config = config.clone();
+        config.name = String::new();
+        config.auto_connect = false;
+        serde_json::to_value(config).ok()
+    };
+    comparable(previous) != comparable(updated)
+}
+
 fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
     if config.id.trim().is_empty() {
         return Err(AppError::invalid("server id is required"));
@@ -244,6 +293,7 @@ fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
     if config.realname.contains(['\r', '\n', '\0']) {
         return Err(AppError::invalid("real name contains an invalid character"));
     }
+    config.send_interval_ms = crate::models::clamp_send_interval_ms(config.send_interval_ms);
 
     Ok(())
 }
@@ -347,6 +397,7 @@ mod tests {
             auto_connect: true,
             client_cert_path: None,
             proxy_id: None,
+            send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
         }
     }
 
@@ -721,6 +772,382 @@ mod tests {
         mock_task.abort();
     }
 
+    async fn connect_mock(
+        event_capacity: usize,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Storage>,
+        IrcManager,
+        broadcast::Receiver<AppEvent>,
+        mpsc::UnboundedReceiver<String>,
+        mpsc::UnboundedSender<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (port, mut client_lines, inject, mock_task) = start_mock_server().await;
+        let config = test_config(port);
+        storage.save_server(&config).await.expect("save server");
+        let storage = Arc::new(storage);
+        let events = EventBus::new(event_capacity);
+        let mut event_rx = events.subscribe();
+        let manager = IrcManager::new(
+            Arc::clone(&storage),
+            Arc::new(MemorySecretStore::new()),
+            events,
+        );
+        manager.connect(config).await.expect("connect");
+        recv_until(&mut client_lines, "CAP END", Duration::from_secs(5)).await;
+        assert!(
+            wait_for_status(
+                &mut event_rx,
+                ConnectionState::Connected,
+                Duration::from_secs(5)
+            )
+            .await
+        );
+        (
+            directory,
+            storage,
+            manager,
+            event_rx,
+            client_lines,
+            inject,
+            mock_task,
+        )
+    }
+
+    #[tokio::test]
+    async fn nick_in_use_after_registration_keeps_session_and_nick() {
+        let (_directory, _storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        manager
+            .send_raw("test-server", "NICK taken")
+            .await
+            .expect("send nick");
+        recv_until(&mut client_lines, "NICK taken", Duration::from_secs(5)).await;
+        inject
+            .send(":mock 433 tester taken :Nickname is already in use".to_string())
+            .expect("inject 433");
+        let error = wait_for_message(
+            &mut event_rx,
+            "433 tester taken Nickname is already in use",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("433 surfaced as an error message");
+        assert_eq!(error.kind, MessageKind::Error);
+
+        // The session must still be alive and must not have tried an alternate.
+        inject.send("PING :still-here".to_string()).expect("ping");
+        let pong = recv_until(&mut client_lines, "PONG", Duration::from_secs(5)).await;
+        assert!(pong.contains("still-here"), "{pong}");
+        assert_eq!(manager.statuses()[0].state, ConnectionState::Connected);
+        while let Ok(line) = client_lines.try_recv() {
+            assert!(!line.starts_with("NICK "), "unexpected nick retry: {line}");
+        }
+
+        // Our own nick is unchanged: a PRIVMSG from "tester" is our own.
+        inject
+            .send(":tester!u@h PRIVMSG #test :mine".to_string())
+            .expect("inject own");
+        let own = wait_for_message(&mut event_rx, "mine", Duration::from_secs(5))
+            .await
+            .expect("own message");
+        assert!(own.is_own);
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    async fn wait_for_members(
+        receiver: &mut broadcast::Receiver<AppEvent>,
+        expected: &[&str],
+        duration: Duration,
+    ) -> bool {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AppEvent::MembersUpdated { members, .. }) => {
+                        let mut nicks = members
+                            .iter()
+                            .map(|member| member.nick.as_str())
+                            .collect::<Vec<_>>();
+                        nicks.sort_unstable();
+                        if nicks == expected {
+                            return true;
+                        }
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn names_reply_rebuilds_member_list_and_disconnect_clears_it() {
+        let (_directory, storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        for line in [
+            ":tester!u@h JOIN #test",
+            ":mock 353 tester = #test :@tester alice bob",
+            ":mock 353 tester = #test :carol",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(
+            wait_for_members(
+                &mut event_rx,
+                &["alice", "bob", "carol", "tester"],
+                Duration::from_secs(5)
+            )
+            .await
+        );
+
+        // bob and carol left while we weren't looking; a fresh NAMES must drop them.
+        for line in [
+            ":mock 353 tester = #test :@tester alice",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(
+            wait_for_members(&mut event_rx, &["alice", "tester"], Duration::from_secs(5)).await,
+            "stale members survived a NAMES refresh"
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        assert!(
+            wait_for_members(&mut event_rx, &[], Duration::from_secs(5)).await,
+            "members not cleared on disconnect"
+        );
+        let conversation_id: String =
+            sqlx::query_scalar("SELECT id FROM conversations WHERE name = '#test'")
+                .fetch_one(storage.pool())
+                .await
+                .expect("conversation");
+        timeout(Duration::from_secs(5), async {
+            while !storage
+                .list_members(&conversation_id)
+                .await
+                .expect("members")
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("persisted member list cleared");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn server_notices_do_not_create_private_conversations() {
+        let (_directory, storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        for line in [
+            ":irc.mock.test NOTICE * :*** Looking up your hostname...",
+            ":irc.mock.test NOTICE AUTH :*** Checking Ident",
+            ":irc.mock.test NOTICE tester :server says hi",
+            ":NickServ!NickServ@services.mock NOTICE tester :This nickname is registered",
+        ] {
+            inject.send(line.to_string()).expect("inject notice");
+        }
+        let service = wait_for_message(
+            &mut event_rx,
+            "This nickname is registered",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("service notice");
+        assert!(service.conversation_id.is_some());
+
+        // Persistence is asynchronous; wait for the NickServ row, then check
+        // that it is the only private conversation.
+        let names = timeout(Duration::from_secs(5), async {
+            loop {
+                let names: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM conversations WHERE kind = 'dm' ORDER BY name",
+                )
+                .fetch_all(storage.pool())
+                .await
+                .expect("dm names");
+                if names.iter().any(|name| name == "NickServ") {
+                    return names;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("NickServ conversation persisted");
+        assert_eq!(names, vec!["NickServ".to_string()]);
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn echo_without_msgid_does_not_duplicate_own_message() {
+        let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        manager
+            .send_message("test-server", "#test", "no tags here")
+            .await
+            .expect("send");
+        let local = wait_for_message(&mut event_rx, "no tags here", Duration::from_secs(5))
+            .await
+            .expect("local copy");
+        let conversation_id = local.conversation_id.expect("conversation");
+        recv_until(
+            &mut client_lines,
+            "PRIVMSG #test :no tags here",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        inject
+            .send(":tester!u@h PRIVMSG #test :no tags here".to_string())
+            .expect("inject echo");
+        assert!(
+            wait_for_message(&mut event_rx, "no tags here", Duration::from_millis(500))
+                .await
+                .is_none(),
+            "echo without msgid must not be shown again"
+        );
+        // A later, genuinely new own message from another client still shows.
+        inject
+            .send(":tester!u@h PRIVMSG #test :no tags here".to_string())
+            .expect("inject second");
+        assert!(
+            wait_for_message(&mut event_rx, "no tags here", Duration::from_secs(5))
+                .await
+                .is_some()
+        );
+        timeout(Duration::from_secs(5), async {
+            while message_count(&storage, &conversation_id, "no tags here").await != 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("exactly one local copy plus the second message");
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn services_passwords_are_redacted_before_storage() {
+        let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        manager
+            .send_message("test-server", "NickServ", "IDENTIFY hunter2")
+            .await
+            .expect("send identify");
+        let local = wait_for_message(&mut event_rx, "IDENTIFY ********", Duration::from_secs(5))
+            .await
+            .expect("redacted local message");
+        assert!(local.raw_line.is_none());
+        let conversation_id = local.conversation_id.expect("conversation");
+        // The real line still goes to the server.
+        recv_until(
+            &mut client_lines,
+            "PRIVMSG NickServ :IDENTIFY hunter2",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        inject
+            .send("@msgid=echo-pw :tester!u@h PRIVMSG NickServ :IDENTIFY hunter2".to_string())
+            .expect("inject echo");
+        wait_for_server_msgid(
+            &storage,
+            &conversation_id,
+            "IDENTIFY ********",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("echo matched the redacted message");
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM messages
+             WHERE content LIKE '%hunter2%' OR raw_line LIKE '%hunter2%'",
+        )
+        .fetch_one(storage.pool())
+        .await
+        .expect("count leaks");
+        assert_eq!(leaked, 0);
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn sasl_configured_but_not_offered_does_not_register_unauthenticated() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (port, mut client_lines, _inject, mock_task) = start_mock_server().await;
+        let mut config = test_config(port);
+        config.auth_method = AuthMethod::SaslPlain;
+        config.sasl_account = Some("tester".to_string());
+        storage.save_server(&config).await.expect("save server");
+        let credentials = Arc::new(MemorySecretStore::new());
+        credentials
+            .set("server/test-server/sasl_password", "secret")
+            .await
+            .expect("store sasl password");
+
+        let events = EventBus::new(256);
+        let mut event_rx = events.subscribe();
+        let manager = IrcManager::new(Arc::new(storage), credentials, events);
+        manager.connect(config).await.expect("connect");
+
+        let request = recv_until(&mut client_lines, "CAP REQ", Duration::from_secs(5)).await;
+        assert!(!request.contains("sasl"), "{request}");
+        let reason = timeout(Duration::from_secs(5), async {
+            loop {
+                match event_rx.recv().await {
+                    Ok(AppEvent::ServerStatus { status })
+                        if matches!(
+                            status.state,
+                            ConnectionState::Reconnecting | ConnectionState::Error
+                        ) =>
+                    {
+                        return status.message.unwrap_or_default();
+                    }
+                    Ok(AppEvent::ServerStatus { status })
+                        if status.state == ConnectionState::Connected =>
+                    {
+                        panic!("registered without SASL");
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("SASL failure status");
+        assert!(reason.contains("SASL"), "{reason}");
+        assert!(reason.contains("does not offer SASL"), "{reason}");
+        while let Ok(line) = client_lines.try_recv() {
+            assert!(!line.starts_with("CAP END"), "registered anyway: {line}");
+        }
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
     #[tokio::test]
     async fn registers_through_stored_http_connect_proxy_with_keychain_password() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -785,6 +1212,150 @@ mod tests {
         manager.disconnect("test-server").await.expect("disconnect");
         proxy_task.abort();
         mock_task.abort();
+    }
+
+    #[test]
+    fn only_connection_relevant_edits_require_a_reconnect() {
+        let base = test_config(6667);
+        let mut renamed = base.clone();
+        renamed.name = "Renamed".to_string();
+        renamed.auto_connect = !base.auto_connect;
+        assert!(!requires_reconnect(&base, &renamed));
+        let mut new_nick = base.clone();
+        new_nick.nick = "someone_else".to_string();
+        assert!(requires_reconnect(&base, &new_nick));
+        let mut slower = base.clone();
+        slower.send_interval_ms = 5_000;
+        assert!(requires_reconnect(&base, &slower));
+    }
+
+    #[tokio::test]
+    async fn message_persisted_event_fires_only_after_the_row_is_stored() {
+        let (_directory, storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        inject
+            .send(":alice!a@h PRIVMSG #test :translate me".to_string())
+            .expect("inject privmsg");
+        let persisted = timeout(Duration::from_secs(5), async {
+            loop {
+                match event_rx.recv().await {
+                    Ok(AppEvent::MessagePersisted { message })
+                        if message.content == "translate me" =>
+                    {
+                        return message;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("MessagePersisted emitted");
+        // The translation listener reacts to this event, so the row must
+        // already be readable when it arrives.
+        assert!(
+            storage
+                .get_message(&persisted.id)
+                .await
+                .expect("read message")
+                .is_some()
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    async fn next_member_event(
+        receiver: &mut broadcast::Receiver<AppEvent>,
+        duration: Duration,
+    ) -> AppEvent {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Ok(event @ AppEvent::MembersDelta { .. })
+                    | Ok(event @ AppEvent::MembersUpdated { .. }) => return event,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("member event")
+    }
+
+    fn expect_delta(event: AppEvent) -> (Vec<(String, String)>, Vec<String>) {
+        match event {
+            AppEvent::MembersDelta {
+                upserted, removed, ..
+            } => (
+                upserted
+                    .into_iter()
+                    .map(|member| (member.nick, member.prefix))
+                    .collect(),
+                removed,
+            ),
+            other => panic!("expected a member delta, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn member_changes_are_sent_as_deltas() {
+        let (_directory, _storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        for line in [
+            ":tester!u@h JOIN #test",
+            ":mock 353 tester = #test :@tester bob",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(wait_for_members(&mut event_rx, &["bob", "tester"], Duration::from_secs(5)).await);
+
+        let wait = Duration::from_secs(5);
+        inject
+            .send(":alice!a@h JOIN #test".to_string())
+            .expect("join");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (vec![("alice".to_string(), String::new())], Vec::new())
+        );
+
+        inject
+            .send(":alice!a@h NICK alicia".to_string())
+            .expect("nick");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (
+                vec![("alicia".to_string(), String::new())],
+                vec!["alice".to_string()]
+            )
+        );
+
+        inject
+            .send(":tester!u@h MODE #test +o alicia".to_string())
+            .expect("mode");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (vec![("alicia".to_string(), "@".to_string())], Vec::new())
+        );
+
+        inject
+            .send(":alicia!a@h PART #test :bye".to_string())
+            .expect("part");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (Vec::new(), vec!["alicia".to_string()])
+        );
+
+        inject
+            .send(":bob!b@h QUIT :gone".to_string())
+            .expect("quit");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (Vec::new(), vec!["bob".to_string()])
+        );
     }
 
     #[tokio::test]

@@ -1,7 +1,13 @@
 import { create } from "zustand";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
-import { mergeMessageSegments } from "@/lib/message-segments";
+import { useComposerStore } from "@/stores/composer-store";
+import { mergeMessageSegments, parseSegmentMsgid } from "@/lib/message-segments";
+import { parseSlashCommand } from "@/lib/commands";
+import { ircLower, isMentioned } from "@/lib/irc";
+import { applyMemberDelta as applyMemberDeltaToList } from "@/lib/members";
+
+export { ircLower };
 import type {
   Conversation,
   ConnectionStatus,
@@ -36,14 +42,18 @@ interface ChatState {
   loading: boolean;
   initializing: boolean;
   initialized: boolean;
-  messagesLoading: boolean;
-  loadingOlder: boolean;
+  /** Initial message load in flight, per conversation. */
+  loadingByConversation: Record<string, boolean>;
+  /** Last message-load error, per conversation. */
+  errorByConversation: Record<string, string>;
+  loadingOlderByConversation: Record<string, boolean>;
+  /** Workspace bootstrap error (not tied to any conversation). */
   error: string | null;
   initialize: () => Promise<void>;
   reload: () => Promise<void>;
   selectConversation: (conversationId: string) => Promise<void>;
   selectServer: (serverId: string) => Promise<void>;
-  openDirectMessage: (nick: string) => Promise<void>;
+  openDirectMessage: (nick: string, serverId?: string) => Promise<void>;
   ensureMessages: (conversationId: string) => Promise<void>;
   loadOlderMessages: (conversationId: string) => Promise<void>;
   sendMessage: (text: string, kindOverride?: Message["kind"]) => Promise<boolean>;
@@ -62,6 +72,8 @@ interface ChatState {
   updateTranslation: (messageId: string, translation: TranslationView) => void;
   upsertConversation: (conversation: Conversation) => void;
   updateMembers: (conversationId: string, members: Member[]) => void;
+  applyMemberDelta: (conversationId: string, upserted: Member[], removed: string[]) => void;
+  resyncMembers: () => Promise<void>;
   updateProviderHealth: (health: ProviderHealth) => void;
   addServer: (server: ServerView) => void;
   updateConversationSettings: (
@@ -82,6 +94,33 @@ interface ChatState {
   removeProvider: (providerId: string) => void;
   addProvider: (provider: ProviderConfig) => void;
   markServerRead: (serverId: string) => void;
+  /** Clear unread state of the active conversation (e.g. when the window regains focus). */
+  markActiveConversationRead: () => void;
+  /** Clear a conversation's unread state without opening it ("mark as read"). */
+  markConversationRead: (conversationId: string) => void;
+}
+
+/** Id prefix for DMs opened locally before the backend knows about them. */
+export const LOCAL_DM_PREFIX = "local-dm:";
+
+/** Delay before a read marker is written, so a burst of messages is one write. */
+export const READ_MARKER_DEBOUNCE_MS = 500;
+const pendingReadMarkers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Persists "read up to now" for a conversation (debounced, fire-and-forget). */
+function persistReadMarker(conversationId: string): void {
+  if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
+  const pending = pendingReadMarkers.get(conversationId);
+  if (pending) clearTimeout(pending);
+  pendingReadMarkers.set(
+    conversationId,
+    setTimeout(() => {
+      pendingReadMarkers.delete(conversationId);
+      void api.markRead(conversationId).catch((error: unknown) => {
+        console.warn("failed to persist read marker", error);
+      });
+    }, READ_MARKER_DEBOUNCE_MS),
+  );
 }
 
 function errorMessage(error: unknown): string {
@@ -92,8 +131,54 @@ function errorMessage(error: unknown): string {
   return "发生了未知错误";
 }
 
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
 function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
+}
+
+/**
+ * Message ids per message array, built lazily and handed forward to the next
+ * array on append, so dedupe and lookups are O(1) instead of scanning a long
+ * history on every incoming line.
+ */
+const messageIdIndex = new WeakMap<Message[], Set<string>>();
+
+function idsOf(messages: Message[]): Set<string> {
+  let ids = messageIdIndex.get(messages);
+  if (!ids) {
+    ids = new Set(messages.map((message) => message.id));
+    messageIdIndex.set(messages, ids);
+  }
+  return ids;
+}
+
+/**
+ * Append one message, merging segments only at the tail: the existing list
+ * is already merged, so only a trailing run of the same segment id can change.
+ */
+export function appendToMessages(existing: Message[], message: Message): Message[] {
+  const ids = idsOf(existing);
+  const segment = parseSegmentMsgid(message.serverMsgid);
+  let start = existing.length;
+  if (segment) {
+    while (
+      start > 0 &&
+      parseSegmentMsgid(existing[start - 1]!.serverMsgid)?.id === segment.id
+    ) {
+      start -= 1;
+    }
+  }
+  const tail = mergeMessageSegments([...existing.slice(start), message]);
+  const next = start === existing.length ? [...existing, ...tail] : [...existing.slice(0, start), ...tail];
+  ids.add(message.id);
+  messageIdIndex.set(next, ids);
+  return next;
 }
 
 function makeConversation(serverId: string, name: string): Conversation {
@@ -159,8 +244,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   loading: true,
   initializing: false,
   initialized: false,
-  messagesLoading: false,
-  loadingOlder: false,
+  loadingByConversation: {},
+  errorByConversation: {},
+  loadingOlderByConversation: {},
   error: null,
 
   initialize: async () => {
@@ -266,6 +352,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     });
 
     get().markServerRead(conversation.serverId);
+    persistReadMarker(conversationId);
     await get().ensureMessages(conversationId);
   },
 
@@ -284,34 +371,35 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     set({ activeServerId: serverId, activeConversationId: null });
   },
 
-  openDirectMessage: async (nick) => {
+  openDirectMessage: async (nick, serverIdOverride) => {
     const state = get();
+    const target = nick.trim();
+    if (!target) return;
+    const serverId =
+      serverIdOverride ?? state.activeServerId ?? state.servers[0]?.config.id;
+    if (!serverId) return;
+    const key = ircLower(target);
     const existing = state.conversations.find(
       (conversation) =>
         conversation.kind === "dm" &&
-        conversation.nameKey === nick.toLocaleLowerCase(),
+        conversation.serverId === serverId &&
+        ircLower(conversation.nameKey || conversation.name) === key,
     );
     if (existing) {
       await state.selectConversation(existing.id);
       return;
     }
 
-    if (!api.isDemoMode()) {
-      useAppStore
-        .getState()
-        .pushToast("收到该用户的消息后，私信会话会自动出现在这里");
-      return;
-    }
-
-    const serverId = state.activeServerId ?? state.servers[0]?.config.id;
-    if (!serverId) return;
+    // Create the DM locally so the user can start it without waiting for the
+    // peer. The backend assigns the real id once the first message goes out;
+    // upsertConversation then swaps this placeholder for it.
     const app = useAppStore.getState();
     const dm: Conversation = {
-      id: `${serverId}-dm-${nick.toLocaleLowerCase()}-${Date.now()}`,
+      id: `${LOCAL_DM_PREFIX}${serverId}:${key}`,
       serverId,
       kind: "dm",
-      name: nick,
-      nameKey: nick.toLocaleLowerCase(),
+      name: target,
+      nameKey: key,
       topic: null,
       isJoined: true,
       isFavorite: false,
@@ -335,7 +423,10 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   ensureMessages: async (conversationId) => {
     if (get().messagesLoaded[conversationId]) return;
-    set({ messagesLoading: true });
+    if (get().loadingByConversation[conversationId]) return;
+    set((state) => ({
+      loadingByConversation: { ...state.loadingByConversation, [conversationId]: true },
+    }));
 
     try {
       const [page, members] = await Promise.all([
@@ -368,24 +459,40 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             ...state.membersByConversation,
             [conversationId]: members,
           },
-          messagesLoading: false,
-          error: null,
+          loadingByConversation: withoutKey(state.loadingByConversation, conversationId),
+          errorByConversation: withoutKey(state.errorByConversation, conversationId),
         };
       });
     } catch (error) {
-      set({ messagesLoading: false, error: errorMessage(error) });
+      set((state) => ({
+        loadingByConversation: withoutKey(state.loadingByConversation, conversationId),
+        errorByConversation: {
+          ...state.errorByConversation,
+          [conversationId]: errorMessage(error),
+        },
+      }));
       useAppStore.getState().pushToast(errorMessage(error), "error");
     }
   },
 
   loadOlderMessages: async (conversationId) => {
     const state = get();
-    if (state.loadingOlder || !state.hasMoreByConversation[conversationId]) return;
+    if (
+      state.loadingOlderByConversation[conversationId] ||
+      !state.hasMoreByConversation[conversationId]
+    ) {
+      return;
+    }
     const existing = state.messagesByConversation[conversationId] ?? [];
     const oldest = existing[0]?.timestamp;
     if (!oldest) return;
 
-    set({ loadingOlder: true });
+    set((current) => ({
+      loadingOlderByConversation: {
+        ...current.loadingOlderByConversation,
+        [conversationId]: true,
+      },
+    }));
     try {
       const page = await api.listMessages(conversationId, {
         limit: 100,
@@ -407,11 +514,19 @@ export const useChatStore = create<ChatState>()((set, get) => ({
             ...current.hasMoreByConversation,
             [conversationId]: page.hasMore,
           },
-          loadingOlder: false,
+          loadingOlderByConversation: withoutKey(
+            current.loadingOlderByConversation,
+            conversationId,
+          ),
         };
       });
     } catch (error) {
-      set({ loadingOlder: false });
+      set((current) => ({
+        loadingOlderByConversation: withoutKey(
+          current.loadingOlderByConversation,
+          conversationId,
+        ),
+      }));
       useAppStore.getState().pushToast(errorMessage(error), "error");
     }
   },
@@ -425,42 +540,78 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     );
     if (!conversation) return false;
 
-    if (trimmed.startsWith("/") && !kindOverride) {
-      const [command, ...rest] = trimmed.slice(1).split(/\s+/);
-      const argument = rest.join(" ");
+    if (!kindOverride && trimmed.startsWith("//")) {
+      // "//text" escapes a leading slash and is sent as a normal message.
+      return get().sendMessage(trimmed.slice(1), "privmsg");
+    }
 
-      if (command.toLocaleLowerCase() === "join") {
-        return get().joinChannel(conversation.serverId, argument);
-      }
+    const command = kindOverride
+      ? null
+      : parseSlashCommand(trimmed, { target: conversation.name, kind: conversation.kind });
 
-      if (command.toLocaleLowerCase() === "me") {
-        if (!argument) return false;
-        if (api.isDemoMode()) {
-          return get().sendMessage(argument, "action");
-        }
-        try {
-          await api.sendRaw(
-            conversation.serverId,
-            `PRIVMSG ${conversation.name} :\u0001ACTION ${argument}\u0001`,
-          );
-          return true;
-        } catch (error) {
-          useAppStore.getState().pushToast(errorMessage(error), "error");
-          return false;
-        }
-      }
-
-      if (api.isDemoMode()) {
-        useAppStore.getState().pushToast(`演示模式：已识别 /${command}，未发送到网络`);
-        return true;
-      }
-
-      try {
-        await api.sendRaw(conversation.serverId, trimmed.slice(1));
-        return true;
-      } catch (error) {
+    if (command) {
+      const toastError = (error: unknown) => {
         useAppStore.getState().pushToast(errorMessage(error), "error");
         return false;
+      };
+      switch (command.type) {
+        case "error":
+          useAppStore.getState().pushToast(command.message, "error");
+          return false;
+        case "join":
+          return get().joinChannel(conversation.serverId, command.channel);
+        case "query": {
+          await get().openDirectMessage(command.nick, conversation.serverId);
+          const opened = get().conversations.find(
+            (entry) => entry.id === get().activeConversationId,
+          );
+          // Never fall through to the previous channel if the DM did not open.
+          if (opened?.kind !== "dm" || ircLower(opened.nameKey || opened.name) !== ircLower(command.nick)) {
+            return false;
+          }
+          if (!command.text) return true;
+          return get().sendMessage(command.text, "privmsg");
+        }
+        case "action":
+          if (api.isDemoMode()) return get().sendMessage(command.text, "action");
+          try {
+            await api.sendMessage({
+              serverId: conversation.serverId,
+              target: command.target,
+              text: `\u0001ACTION ${command.text}\u0001`,
+            });
+            return true;
+          } catch (error) {
+            return toastError(error);
+          }
+        case "message":
+          if (api.isDemoMode()) {
+            useAppStore
+              .getState()
+              .pushToast(`演示模式：PRIVMSG ${command.target}，未发送到网络`);
+            return true;
+          }
+          try {
+            await api.sendMessage({
+              serverId: conversation.serverId,
+              target: command.target,
+              text: command.text,
+            });
+            return true;
+          } catch (error) {
+            return toastError(error);
+          }
+        case "raw":
+          if (api.isDemoMode()) {
+            useAppStore.getState().pushToast(`演示模式：${command.line}，未发送到网络`);
+            return true;
+          }
+          try {
+            await api.sendRaw(conversation.serverId, command.line);
+            return true;
+          } catch (error) {
+            return toastError(error);
+          }
       }
     }
 
@@ -624,15 +775,25 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
     if (!found || !conversationId) return;
 
+    // Fall back to the conversation's / default provider, never to
+    // hard-coded demo values (DeepL, zh-CN) outside demo mode.
+    const conversation = state.conversations.find((entry) => entry.id === conversationId);
+    const provider =
+      state.providers.find(
+        (entry) => entry.id === (found.translation?.providerId ?? conversation?.providerId),
+      ) ?? state.providers.find((entry) => entry.isDefault && entry.enabled);
     const pending: TranslationView = {
       status: "pending",
       content: null,
-      providerId: found.translation?.providerId ?? "provider-deepl",
-      providerName: found.translation?.providerName ?? "DeepL",
+      providerId: found.translation?.providerId ?? provider?.id ?? null,
+      providerName: found.translation?.providerName ?? provider?.name ?? null,
       sourceLang: found.translation?.sourceLang ?? null,
-      targetLang: found.translation?.targetLang ?? "zh-CN",
+      targetLang:
+        found.translation?.targetLang ??
+        conversation?.targetLang ??
+        useAppStore.getState().defaultTargetLang,
       error: null,
-      model: found.translation?.model ?? "deepl-v3",
+      model: found.translation?.model ?? null,
     };
     get().updateTranslation(messageId, pending);
 
@@ -674,6 +835,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           : conversation,
       ),
     }));
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
     void api
       .setConversationTranslation({
         conversationId,
@@ -689,13 +851,24 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   toggleFavorite: (conversationId) => {
-    set((state) => ({
-      conversations: state.conversations.map((conversation) =>
-        conversation.id === conversationId
-          ? { ...conversation, isFavorite: !conversation.isFavorite }
-          : conversation,
-      ),
-    }));
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    const favorite = !conversation.isFavorite;
+    const apply = (value: boolean) =>
+      set((state) => ({
+        conversations: state.conversations.map((entry) =>
+          entry.id === conversationId ? { ...entry, isFavorite: value } : entry,
+        ),
+      }));
+    // Optimistic: flip now, roll back if the backend refuses.
+    apply(favorite);
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
+    void api.setFavorite(conversationId, favorite).catch((error: unknown) => {
+      const current = get().conversations.find((entry) => entry.id === conversationId);
+      // Only undo our own change, not a newer toggle.
+      if (current?.isFavorite === favorite) apply(!favorite);
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    });
   },
 
   toggleTranslation: (conversationId) => {
@@ -709,6 +882,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           : conversation,
       ),
     }));
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
     void api
       .setConversationTranslation({
         conversationId,
@@ -794,7 +968,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     if (!message.conversationId) return;
     set((state) => {
       const existing = state.messagesByConversation[message.conversationId!] ?? [];
-      if (existing.some((entry) => entry.id === message.id)) return state;
+      if (idsOf(existing).has(message.id)) return state;
 
       const server = state.servers.find(
         (entry) => entry.config.id === message.serverId,
@@ -809,11 +983,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         (message.kind === "privmsg" ||
           message.kind === "notice" ||
           message.kind === "action");
-      const ownNick = server?.config.nick.toLocaleLowerCase() ?? "";
-      const mentioned =
-        countable &&
-        ownNick.length > 0 &&
-        message.content.toLocaleLowerCase().includes(ownNick);
+      const mentioned = countable && isMentioned(message.content, server?.config.nick ?? "");
       const increment = countable && !active;
       const previousAnchor = state.unreadAnchorByConversation[message.conversationId!];
       const unreadAnchorByConversation =
@@ -864,35 +1034,119 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return {
         messagesByConversation: {
           ...state.messagesByConversation,
-          [message.conversationId!]: mergeMessageSegments([...existing, message]),
+          [message.conversationId!]: appendToMessages(existing, message),
         },
         conversations,
         servers,
         unreadAnchorByConversation,
       };
     });
+    // Seen as it arrived: keep the persisted read marker current, otherwise
+    // these lines would come back as unread after a restart.
+    if (
+      !message.isHistory &&
+      get().activeConversationId === message.conversationId &&
+      typeof document !== "undefined" &&
+      document.hasFocus()
+    ) {
+      persistReadMarker(message.conversationId);
+    }
   },
 
   updateTranslation: (messageId, translation) => {
-    set((state) => ({
-      messagesByConversation: Object.fromEntries(
-        Object.entries(state.messagesByConversation).map(([conversationId, messages]) => [
-          conversationId,
-          messages.map((message) =>
-            message.id === messageId ? { ...message, translation } : message,
-          ),
-        ]),
-      ),
-    }));
+    set((state) => {
+      // Touch only the conversation that holds the message, so every other
+      // list keeps its identity and does not re-render.
+      for (const [conversationId, messages] of Object.entries(
+        state.messagesByConversation,
+      )) {
+        if (!idsOf(messages).has(messageId)) continue;
+        const index = messages.findIndex((message) => message.id === messageId);
+        if (index < 0) return state;
+        const next = messages.slice();
+        next[index] = { ...messages[index]!, translation };
+        messageIdIndex.set(next, idsOf(messages));
+        return {
+          messagesByConversation: {
+            ...state.messagesByConversation,
+            [conversationId]: next,
+          },
+        };
+      }
+      return state;
+    });
   },
 
   upsertConversation: (conversation) => {
+    const previous = get();
+    if (
+      conversation.kind === "dm" &&
+      !previous.conversations.some((entry) => entry.id === conversation.id)
+    ) {
+      const placeholder = previous.conversations.find(
+        (entry) =>
+          entry.id.startsWith(LOCAL_DM_PREFIX) &&
+          entry.serverId === conversation.serverId &&
+          entry.nameKey === ircLower(conversation.nameKey || conversation.name),
+      );
+      // Carry the half-written draft and ↑ history over to the real DM
+      // before the composer remounts under the new id.
+      if (placeholder) {
+        useComposerStore.getState().moveConversation(placeholder.id, conversation.id);
+      }
+    }
     set((state) => {
       const exists = state.conversations.some((entry) => entry.id === conversation.id);
+      const placeholder =
+        !exists && conversation.kind === "dm"
+          ? state.conversations.find(
+              (entry) =>
+                entry.id.startsWith(LOCAL_DM_PREFIX) &&
+                entry.serverId === conversation.serverId &&
+                entry.nameKey === ircLower(conversation.nameKey || conversation.name),
+            )
+          : undefined;
+      if (placeholder) {
+        const moveKey = <T,>(record: Record<string, T>): Record<string, T> => {
+          if (!(placeholder.id in record)) return record;
+          const next = { ...record };
+          const value = next[placeholder.id];
+          delete next[placeholder.id];
+          if (!(conversation.id in next)) next[conversation.id] = value;
+          return next;
+        };
+        const messagesLoaded = { ...state.messagesLoaded };
+        delete messagesLoaded[placeholder.id];
+        return {
+          conversations: state.conversations.map((entry) =>
+            entry.id === placeholder.id ? conversation : entry,
+          ),
+          messagesByConversation: moveKey(state.messagesByConversation),
+          membersByConversation: moveKey(state.membersByConversation),
+          messagesLoaded,
+          activeConversationId:
+            state.activeConversationId === placeholder.id
+              ? conversation.id
+              : state.activeConversationId,
+          lastConversationByServer: Object.fromEntries(
+            Object.entries(state.lastConversationByServer).map(([server, id]) => [
+              server,
+              id === placeholder.id ? conversation.id : id,
+            ]),
+          ),
+        };
+      }
       return {
         conversations: exists
           ? state.conversations.map((entry) =>
-              entry.id === conversation.id ? conversation : entry,
+              entry.id === conversation.id
+                ? {
+                    ...conversation,
+                    // Counts are tracked live here; the backend's row may lag.
+                    unreadCount: entry.unreadCount,
+                    mentionCount: entry.mentionCount,
+                  }
+                : entry,
             )
           : [...state.conversations, conversation],
       };
@@ -906,6 +1160,34 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         [conversationId]: members,
       },
     }));
+  },
+
+  applyMemberDelta: (conversationId, upserted, removed) => {
+    set((state) => {
+      const current = state.membersByConversation[conversationId];
+      // Not loaded yet: the full list is fetched when the channel is opened.
+      if (!current) return {};
+      return {
+        membersByConversation: {
+          ...state.membersByConversation,
+          [conversationId]: applyMemberDeltaToList(current, upserted, removed),
+        },
+      };
+    });
+  },
+
+  resyncMembers: async () => {
+    const ids = Object.keys(get().membersByConversation);
+    await Promise.all(
+      ids.map(async (conversationId) => {
+        try {
+          const members = await api.listMembers(conversationId);
+          get().updateMembers(conversationId, members);
+        } catch {
+          // Keep the current list; the next delta or selection refreshes it.
+        }
+      }),
+    );
   },
 
   updateProviderHealth: (health) => {
@@ -943,6 +1225,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       "contextEnabled" in patch;
     if (!translationChanged) return;
 
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
     void api
       .setConversationTranslation({
         conversationId,
@@ -1009,6 +1292,54 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         provider,
       ],
     }));
+  },
+
+  markActiveConversationRead: () => {
+    const state = get();
+    const conversationId = state.activeConversationId;
+    if (!conversationId) return;
+    const conversation = state.conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    const anchor = state.unreadAnchorByConversation[conversationId];
+    if (!anchor && conversation.unreadCount === 0 && conversation.mentionCount === 0) return;
+
+    set((current) => {
+      const unreadAnchorByConversation = { ...current.unreadAnchorByConversation };
+      delete unreadAnchorByConversation[conversationId];
+      const unreadJumpTargetByConversation = anchor
+        ? { ...current.unreadJumpTargetByConversation, [conversationId]: anchor }
+        : current.unreadJumpTargetByConversation;
+      return {
+        unreadAnchorByConversation,
+        unreadJumpTargetByConversation,
+        conversations: current.conversations.map((entry) =>
+          entry.id === conversationId
+            ? { ...entry, unreadCount: 0, mentionCount: 0 }
+            : entry,
+        ),
+      };
+    });
+    get().markServerRead(conversation.serverId);
+    persistReadMarker(conversationId);
+  },
+
+  markConversationRead: (conversationId) => {
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    set((state) => {
+      const unreadAnchorByConversation = { ...state.unreadAnchorByConversation };
+      delete unreadAnchorByConversation[conversationId];
+      return {
+        unreadAnchorByConversation,
+        conversations: state.conversations.map((entry) =>
+          entry.id === conversationId
+            ? { ...entry, unreadCount: 0, mentionCount: 0 }
+            : entry,
+        ),
+      };
+    });
+    get().markServerRead(conversation.serverId);
+    persistReadMarker(conversationId);
   },
 
   markServerRead: (serverId) => {

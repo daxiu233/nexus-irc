@@ -27,7 +27,7 @@ impl OllamaProvider {
             .base_url
             .clone()
             .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
-        let base = common::validate_base_url(&base, true)?;
+        let base = common::validate_base_url(&base, common::allows_insecure_http(&config.config))?;
         let mut meta = ProviderMeta::from_config(config);
         if meta.model.is_none() {
             meta.model = Some("llama3.1".to_string());

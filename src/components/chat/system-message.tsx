@@ -11,6 +11,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { IrcText } from "@/components/chat/irc-text";
+import { systemGroupSummary, systemMessageText } from "@/lib/system-text";
 import { formatMessageTime } from "@/lib/time";
 import type { Message, MessageKind } from "@/types/ipc";
 
@@ -51,60 +52,59 @@ function systemTone(kind: MessageKind): string {
 export function SystemMessage({ messages }: SystemMessageProps) {
   const [expanded, setExpanded] = useState(false);
   const first = messages[0];
-  const extra = messages.length - 1;
-  const canExpand = extra > 0;
-  const visible = expanded || !canExpand ? messages : [first];
-  const summary = useMemo(
-    () =>
-      messages
-        .map((message) => message.sender ?? message.kind)
-        .slice(0, 4)
-        .join("、"),
-    [messages],
-  );
+  const canExpand = messages.length > 1;
+  const summary = useMemo(() => systemGroupSummary(messages), [messages]);
 
   if (!first) return null;
 
+  const toggle = canExpand ? (
+    <button
+      type="button"
+      className="ml-auto flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+      onClick={() => setExpanded((value) => !value)}
+      aria-expanded={expanded}
+    >
+      {expanded ? <ChevronDown className="h-2.5 w-2.5" /> : <ChevronRight className="h-2.5 w-2.5" />}
+      {expanded ? "收起" : `展开 ${messages.length} 条`}
+    </button>
+  ) : null;
+
   return (
     <div className="mx-5 my-0.5 rounded-md px-2 py-1 text-[12.5px] leading-[1.5] text-[var(--text-tertiary)] hover:bg-[var(--bg-message-hover)]">
-      <div className="flex items-start gap-2">
-        <span className="mt-[2px]" style={{ color: systemTone(first.kind) }}>
-          <SystemIcon kind={first.kind} />
-        </span>
-        <div className="min-w-0 flex-1">
-          {visible.map((message, index) => (
-            <div
-              key={message.id}
-              className="flex min-w-0 items-baseline gap-2"
-              title={new Date(message.timestamp).toLocaleString("zh-CN")}
-            >
-              <span className="shrink-0 font-mono text-[12px] tabular-nums text-[var(--text-quaternary)]">
-                {formatMessageTime(message.timestamp)}
-              </span>
-              <IrcText
-                text={message.content}
-                className="min-w-0 break-words text-[12.5px] text-[var(--text-tertiary)]"
-              />
-              {index === visible.length - 1 && canExpand ? (
-                <button
-                  type="button"
-                  className="ml-auto flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
-                  onClick={() => setExpanded((value) => !value)}
-                  aria-expanded={expanded}
-                  title={summary}
-                >
-                  {expanded ? (
-                    <ChevronDown className="h-2.5 w-2.5" />
-                  ) : (
-                    <ChevronRight className="h-2.5 w-2.5" />
-                  )}
-                  {expanded ? "收起" : `另有 ${extra} 条`}
-                </button>
-              ) : null}
-            </div>
-          ))}
+      {canExpand && !expanded ? (
+        <div className="flex min-w-0 items-baseline gap-2" title={summary}>
+          <span className="shrink-0 self-center" style={{ color: systemTone(first.kind) }}>
+            <SystemIcon kind={first.kind} />
+          </span>
+          <span className="shrink-0 font-mono text-[12px] tabular-nums text-[var(--text-tertiary)]">
+            {formatMessageTime(first.timestamp)}
+          </span>
+          <span className="min-w-0 truncate">{summary}</span>
+          {toggle}
         </div>
-      </div>
+      ) : (
+        messages.map((message, index) => (
+          // Each row keeps its own icon and colour: a join, a quit and a mode
+          // change folded together are no longer drawn as the first kind.
+          <div
+            key={message.id}
+            className="flex min-w-0 items-baseline gap-2"
+            title={new Date(message.timestamp).toLocaleString("zh-CN")}
+          >
+            <span className="shrink-0 self-center" style={{ color: systemTone(message.kind) }}>
+              <SystemIcon kind={message.kind} />
+            </span>
+            <span className="shrink-0 font-mono text-[12px] tabular-nums text-[var(--text-tertiary)]">
+              {formatMessageTime(message.timestamp)}
+            </span>
+            <IrcText
+              text={systemMessageText(message)}
+              className="min-w-0 break-words text-[12.5px] text-[var(--text-tertiary)]"
+            />
+            {index === messages.length - 1 ? toggle : null}
+          </div>
+        ))
+      )}
     </div>
   );
 }

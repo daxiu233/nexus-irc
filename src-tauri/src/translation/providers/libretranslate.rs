@@ -30,7 +30,7 @@ impl LibreTranslateProvider {
             .base_url
             .clone()
             .unwrap_or_else(|| "http://127.0.0.1:5000".to_string());
-        let base = common::validate_base_url(&base, true)?;
+        let base = common::validate_base_url(&base, common::allows_insecure_http(&config.config))?;
         Ok(Self {
             meta: ProviderMeta::from_config(config),
             http,

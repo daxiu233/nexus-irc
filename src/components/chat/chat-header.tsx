@@ -1,5 +1,8 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   Copy,
   Hash,
   Languages,
@@ -12,6 +15,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
+import { IrcText } from "@/components/chat/irc-text";
 import { Avatar } from "@/components/ui/avatar";
 import { DisplayModeControl } from "@/components/ui/display-mode-control";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -20,6 +24,7 @@ import { cn } from "@/lib/cn";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Conversation, ServerView } from "@/types/ipc";
+import { isImeComposing } from "@/lib/composer";
 
 interface ChatHeaderProps {
   conversation: Conversation;
@@ -72,7 +77,7 @@ export function ChatHeader({
 
   return (
     <header className="chat-header">
-      <div className="flex h-[52px] items-center gap-3 px-4">
+      <div className="flex h-[var(--pane-header-height)] items-center gap-3 px-4">
         {conversation.kind === "dm" ? (
           <Avatar nick={conversation.name} size="sm" className="rounded-full" />
         ) : (
@@ -140,7 +145,7 @@ export function ChatHeader({
             <button
               type="button"
               className="ui-icon-button gap-1"
-              data-active={memberPanelVisible}
+              /* No accent fill: the visible member panel already shows the state. */
               aria-label={memberPanelVisible ? "隐藏成员列表" : "显示成员列表"}
               aria-pressed={memberPanelVisible}
               onClick={() => setMemberPanelVisible(!memberPanelVisible)}
@@ -222,14 +227,7 @@ export function ChatHeader({
       </div>
 
       {conversation.topic ? (
-        <div className="flex items-start gap-2 border-t border-[var(--border-subtle)] px-4 py-2 text-[12.5px] leading-5 text-[var(--text-tertiary)]">
-          <span className="mt-[1px] shrink-0 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-quaternary)]">
-            Topic
-          </span>
-          <span className="min-w-0 flex-1 break-words" title={conversation.topic}>
-            {conversation.topic}
-          </span>
-        </div>
+        <TopicBar key={conversation.id} topic={conversation.topic} />
       ) : null}
 
       {searchOpen ? (
@@ -243,6 +241,7 @@ export function ChatHeader({
             className="h-full min-w-0 flex-1 border-0 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
             aria-label="搜索当前频道消息"
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Escape") {
                 event.stopPropagation();
                 onCloseSearch();
@@ -264,5 +263,41 @@ export function ChatHeader({
       ) : null}
 
     </header>
+  );
+}
+
+/**
+ * Channel topic, collapsed to a single line by default so long topics do
+ * not eat the message area. Rendered with IrcText so links are clickable
+ * and IRC formatting codes are interpreted instead of shown raw.
+ */
+function TopicBar({ topic }: { topic: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="flex items-start gap-2 border-t border-[var(--border-subtle)] px-4 py-1.5 text-[12.5px] leading-5 text-[var(--text-tertiary)]">
+      <span className="mt-[1px] shrink-0 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+        Topic
+      </span>
+      <IrcText
+        text={expanded ? topic : topic.replace(/\s*\n\s*/g, " ")}
+        className={cn(
+          "min-w-0 flex-1 break-words",
+          expanded ? "max-h-40 overflow-y-auto" : "topic-collapsed",
+        )}
+      />
+      <button
+        type="button"
+        className="ui-icon-button h-5 w-5 shrink-0"
+        aria-expanded={expanded}
+        aria-label={expanded ? "收起频道主题" : "展开频道主题"}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {expanded ? (
+          <ChevronUp className="h-3.5 w-3.5" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5" />
+        )}
+      </button>
+    </div>
   );
 }

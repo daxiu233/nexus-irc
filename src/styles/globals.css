@@ -654,6 +654,29 @@
     border-left-color: var(--red-bright);
   }
 
+  .translation-meta {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--text-tertiary);
+    font-size: 11px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+
+  .message-row:hover .translation-meta,
+  .message-row:focus-within .translation-meta {
+    opacity: 1;
+  }
+
   .hover-translation {
     position: absolute;
     top: calc(100% - 2px);
@@ -1368,4 +1391,31 @@
   .header-display-mode {
     display: none;
   }
+}
+
+/* Deterministic nick colours (see lib/nick-color.ts). Each pair is >= 4.5:1
+   on its theme's surfaces. */
+.nick-color {
+  color: var(--nick-light);
+}
+
+[data-theme="dark"] .nick-color {
+  color: var(--nick-dark);
+}
+
+.nick-avatar {
+  color: var(--nick-light);
+  background-color: color-mix(in srgb, var(--nick-light) 14%, transparent);
+}
+
+[data-theme="dark"] .nick-avatar {
+  color: var(--nick-dark);
+  background-color: color-mix(in srgb, var(--nick-dark) 22%, transparent);
+}
+
+/* Single-line channel topic; overrides IrcText's pre-wrap. */
+.topic-collapsed {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap !important;
 }

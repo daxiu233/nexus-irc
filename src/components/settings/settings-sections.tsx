@@ -1,3 +1,4 @@
+import { requestWorkspaceReload } from "@/services/settings-sync";
 import { useMemo, useRef, useState } from "react";
 import {
   BookOpen,
@@ -23,11 +24,12 @@ import {
 } from "@/components/settings/settings-controls";
 import { Switch } from "@/components/ui/switch";
 import { ProxySettings } from "@/components/settings/proxy-settings";
+import { SendRateSettings } from "@/components/settings/send-rate-settings";
 import { ShortcutSettings } from "@/components/settings/shortcut-settings";
 import { importWorkspace } from "@/services/api";
 import { displayModeLabel, languageLabel } from "@/lib/provider";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, serverInitials } from "@/stores/chat-store";
 import type {
   ConnectionState,
   DisplayMode,
@@ -311,7 +313,7 @@ export function NetworksSettings() {
                   className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-hover)] text-[10px] font-bold text-[var(--text-secondary)]"
                   aria-hidden="true"
                 >
-                  {server.config.name.slice(0, 2).toLocaleUpperCase()}
+                  {serverInitials(server.config.name).toLocaleUpperCase()}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -397,6 +399,8 @@ export function NetworksSettings() {
           control={<span className="text-[10px] text-[var(--text-tertiary)]">已启用</span>}
         />
       </SettingsGroup>
+
+      <SendRateSettings />
 
       <ProxySettings />
     </div>
@@ -773,6 +777,7 @@ export function DataSettings() {
         "success",
       );
       await useChatStore.getState().reload();
+      requestWorkspaceReload();
     } catch (error) {
       pushToast(
         error instanceof Error ? error.message : String(error),

@@ -17,6 +17,16 @@ export function useHorizontalResize({
 }: HorizontalResizeOptions) {
   const valueRef = useRef(value);
   const [dragging, setDragging] = useState(false);
+  // Tear-down of an in-progress drag, so unmounting mid-drag (e.g. ⌘B hides
+  // the sidebar) removes the window listeners and the body class.
+  const activeCleanup = useRef<(() => void) | null>(null);
+
+  useEffect(
+    () => () => {
+      activeCleanup.current?.();
+    },
+    [],
+  );
 
   useEffect(() => {
     valueRef.current = value;
@@ -26,6 +36,7 @@ export function useHorizontalResize({
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return;
       event.preventDefault();
+      activeCleanup.current?.();
 
       const startX = event.clientX;
       const startWidth = valueRef.current;
@@ -41,6 +52,7 @@ export function useHorizontalResize({
       };
 
       const cleanup = () => {
+        activeCleanup.current = null;
         setDragging(false);
         document.body.classList.remove("is-resizing");
         window.removeEventListener("pointermove", handleMove);
@@ -53,6 +65,7 @@ export function useHorizontalResize({
         cleanup();
       };
 
+      activeCleanup.current = cleanup;
       window.addEventListener("pointermove", handleMove);
       window.addEventListener("pointerup", handleUp);
       window.addEventListener("pointercancel", handleUp);

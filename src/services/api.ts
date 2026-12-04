@@ -95,6 +95,22 @@ export async function listMessages(
   return page;
 }
 
+/** Server buffer: the server's messages that belong to no conversation. */
+export async function listServerMessages(
+  serverId: string,
+  limit = 100,
+  before: number | null = null,
+): Promise<MessagePage> {
+  if (isDemoMode()) return { messages: [], hasMore: false };
+  const page = await invoke<MessagePage>("list_server_messages", {
+    serverId,
+    limit,
+    before,
+  });
+  page.messages.sort((a, b) => a.timestamp - b.timestamp);
+  return page;
+}
+
 export async function listMembers(conversationId: string): Promise<Member[]> {
   if (isDemoMode()) {
     return structuredClone(demoMembers[conversationId] ?? []);
@@ -272,6 +288,17 @@ export async function setConversationTranslation(input: {
 }): Promise<void> {
   if (isDemoMode()) return;
   await invoke("set_conversation_translation", input);
+}
+
+/** Persists the read marker so unread counts survive a restart. */
+export async function markRead(conversationId: string, readAt: number | null = null): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("mark_read", { conversationId, readAt });
+}
+
+export async function setFavorite(conversationId: string, favorite: boolean): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke<Conversation>("set_favorite", { conversationId, favorite });
 }
 
 export async function getProviderHealth(): Promise<ProviderHealth[]> {

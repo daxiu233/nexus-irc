@@ -24,9 +24,11 @@
   --bg-translucent: rgba(246, 246, 248, 0.82);
 
   --text-primary: #1d1d1f;
-  --text-secondary: #636366;
-  --text-tertiary: #8a8a8e;
-  --text-quaternary: #b0b0b4;
+  /* All text grays meet WCAG AA (>= 4.5:1) on every light surface,
+     including hover backgrounds. */
+  --text-secondary: #545458;
+  --text-tertiary: #5e5e62;
+  --text-quaternary: #636367;
   --text-inverse: #ffffff;
 
   --accent: #007aff;
@@ -67,6 +69,9 @@
   --radius-pill: 999px;
 
   --titlebar-height: 48px;
+  /* Height of the first row of the sidebar, chat and member panel headers
+     (excluding the 1px separator) so the three separators line up. */
+  --pane-header-height: 52px;
   --network-rail-width: 68px;
   --message-padding-y: 7px;
   --message-font-size: 15px;
@@ -76,6 +81,24 @@
   --sidebar-row-height: 34px;
   --composer-font-size: 15px;
   --composer-line-height: 1.55;
+
+  /* mIRC colours 0-15 as foreground, tuned for contrast on this theme. */
+  --irc-c0: #6e6e73;
+  --irc-c1: #1d1d1f;
+  --irc-c2: #00007f;
+  --irc-c3: #008a00;
+  --irc-c4: #d70015;
+  --irc-c5: #7f0000;
+  --irc-c6: #9c009c;
+  --irc-c7: #c45c00;
+  --irc-c8: #8f7600;
+  --irc-c9: #1a8a1a;
+  --irc-c10: #007f7f;
+  --irc-c11: #00807f;
+  --irc-c12: #0000fc;
+  --irc-c13: #c400c4;
+  --irc-c14: #6e6e73;
+  --irc-c15: #6e6e73;
 }
 
 [data-theme="dark"] {
@@ -99,9 +122,11 @@
   --bg-translucent: rgba(31, 31, 33, 0.84);
 
   --text-primary: #f2f2f4;
-  --text-secondary: #a5a5aa;
-  --text-tertiary: #7d7d82;
-  --text-quaternary: #5d5d62;
+  /* All text grays meet WCAG AA (>= 4.5:1) on every dark surface,
+     including hover backgrounds. */
+  --text-secondary: #b4b4b9;
+  --text-tertiary: #a3a3a8;
+  --text-quaternary: #9a9a9f;
   --text-inverse: #ffffff;
 
   --accent: #0a84ff;
@@ -134,6 +159,24 @@
     0 0 0 0.5px rgba(255, 255, 255, 0.14);
   --shadow-tooltip: 0 8px 26px rgba(0, 0, 0, 0.48), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
   --focus-ring: 0 0 0 3px rgba(10, 132, 255, 0.3);
+
+  /* mIRC colours 0-15 as foreground, tuned for contrast on this theme. */
+  --irc-c0: #f5f5f7;
+  --irc-c1: #a1a1a6;
+  --irc-c2: #7a8cff;
+  --irc-c3: #3cc13c;
+  --irc-c4: #ff5a52;
+  --irc-c5: #d0605a;
+  --irc-c6: #d97ad9;
+  --irc-c7: #ff9f2e;
+  --irc-c8: #ffe14d;
+  --irc-c9: #4cf04c;
+  --irc-c10: #2fc0c0;
+  --irc-c11: #5ff5f5;
+  --irc-c12: #6b8cff;
+  --irc-c13: #ff6bff;
+  --irc-c14: #a1a1a6;
+  --irc-c15: #d2d2d2;
 }
 
 [data-density="compact"] {

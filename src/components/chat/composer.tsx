@@ -24,6 +24,7 @@ import {
   getNextHistoryEntry,
   getPreviousHistoryEntry,
   getSlashCommandQuery,
+  isImeComposing,
   needsDraftTranslation,
   shouldSendOnEnter,
 } from "@/lib/composer";
@@ -32,9 +33,11 @@ import { languageLabel } from "@/lib/provider";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
+import { useComposerStore } from "@/stores/composer-store";
 import type { Conversation, TranslationResult } from "@/types/ipc";
 
 const EMPTY_MEMBERS: never[] = [];
+const EMPTY_HISTORY: string[] = [];
 
 interface ComposerProps {
   conversation: Conversation;
@@ -56,10 +59,17 @@ export function Composer({ conversation }: ComposerProps) {
   const pushToast = useAppStore((state) => state.pushToast);
   const sendOnEnter = useAppStore((state) => state.sendOnEnter);
   const insertion = useAppStore((state) => state.composerInsertion);
+  const clearComposerInsertion = useAppStore((state) => state.clearComposerInsertion);
 
-  const [text, setText] = useState("");
+  const [text, setText] = useState(
+    () => useComposerStore.getState().drafts[conversation.id] ?? "",
+  );
   const [caret, setCaret] = useState(0);
-  const [history, setHistory] = useState<string[]>([]);
+  const history = useComposerStore(
+    (state) => state.history[conversation.id] ?? EMPTY_HISTORY,
+  );
+  const pushHistory = useComposerStore((state) => state.pushHistory);
+  const setDraft = useComposerStore((state) => state.setDraft);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [historyDraft, setHistoryDraft] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
@@ -78,6 +88,17 @@ export function Composer({ conversation }: ComposerProps) {
   const composingRef = useRef(false);
   const pendingCaretRef = useRef<number | null>(null);
   const insertionIdRef = useRef<number | null>(null);
+  // Monotonic id of the latest translation preview request. Results from an
+  // older request (re-translate clicked twice, language switched, preview
+  // closed, composer unmounted) are dropped instead of overwriting state.
+  const previewRequestRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      previewRequestRef.current += 1;
+    },
+    [],
+  );
 
   const slashQuery = getSlashCommandQuery(text, caret);
   const commandMatches = useMemo(
@@ -102,6 +123,25 @@ export function Composer({ conversation }: ComposerProps) {
     resizeTextarea();
   }, [resizeTextarea, text]);
 
+  // Persist the draft per conversation so switching channels never loses it.
+  const storedDraft = useComposerStore((state) => state.drafts[conversation.id] ?? "");
+  const syncedDraftRef = useRef(text);
+  useEffect(() => {
+    syncedDraftRef.current = text;
+    setDraft(conversation.id, text);
+  }, [conversation.id, setDraft, text]);
+
+  // Follow drafts changed outside this composer, e.g. a send that started in
+  // a temporary DM clearing the draft after the real DM replaced it.
+  useEffect(() => {
+    if (storedDraft === syncedDraftRef.current) return;
+    // This conversation was replaced (its draft moved to the real DM); this
+    // composer is about to unmount, so do not mirror the now-empty slot.
+    if (useComposerStore.getState().aliases[conversation.id]) return;
+    syncedDraftRef.current = storedDraft;
+    setText(storedDraft);
+  }, [conversation.id, storedDraft]);
+
   useEffect(() => {
     if (pendingCaretRef.current === null) return;
     const nextCaret = pendingCaretRef.current;
@@ -119,22 +159,27 @@ export function Composer({ conversation }: ComposerProps) {
 
   useEffect(() => {
     if (!insertion || insertion.id === insertionIdRef.current) return;
+    // Only consume quotes addressed to this conversation, and consume them
+    // exactly once so a remounted composer never re-inserts a stale quote.
+    if (insertion.conversationId !== conversation.id) return;
     insertionIdRef.current = insertion.id;
+    clearComposerInsertion(insertion.id);
     setText((current) => {
       const base = current.trimEnd();
       const quote = `> ${insertion.text}\n`;
       return base ? `${base}\n${quote}` : quote;
     });
-    const frame = window.requestAnimationFrame(() => {
+    // Not cancelled on cleanup: clearing the insertion re-runs this effect.
+    window.requestAnimationFrame(() => {
       const element = textareaRef.current;
       if (!element) return;
       element.focus();
       element.setSelectionRange(element.value.length, element.value.length);
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [insertion]);
+  }, [clearComposerInsertion, conversation.id, insertion]);
 
   const closePreview = useCallback(() => {
+    previewRequestRef.current += 1;
     setPreviewOpen(false);
     setPreview(null);
     setPreviewError(null);
@@ -149,6 +194,7 @@ export function Composer({ conversation }: ComposerProps) {
       return;
     }
 
+    const requestId = ++previewRequestRef.current;
     setPreviewSource(source);
     setPreviewOpen(true);
     setPreviewLoading(true);
@@ -163,33 +209,38 @@ export function Composer({ conversation }: ComposerProps) {
         targetLang,
         providerId: defaultProvider?.id ?? null,
       });
+      if (requestId !== previewRequestRef.current) return;
       setPreview(result);
       setTranslatedText(result.text);
     } catch (error) {
+      if (requestId !== previewRequestRef.current) return;
       setPreviewError(errorMessage(error));
     } finally {
-      setPreviewLoading(false);
+      if (requestId === previewRequestRef.current) setPreviewLoading(false);
     }
   }, [defaultProvider?.id, pushToast, targetLang, text]);
 
-  const rememberSent = useCallback((value: string) => {
-    setHistory((current) => {
-      if (current.at(-1) === value) return current;
-      return [...current, value].slice(-100);
-    });
-    setHistoryIndex(-1);
-    setHistoryDraft("");
-  }, []);
+  const rememberSent = useCallback(
+    (value: string) => {
+      pushHistory(conversation.id, value);
+      setHistoryIndex(-1);
+      setHistoryDraft("");
+    },
+    [conversation.id, pushHistory],
+  );
 
   const finishSend = useCallback(
     (value: string) => {
       rememberSent(value);
+      // Clear the stored draft directly: a command like /query may already
+      // have switched conversations and unmounted this composer.
+      setDraft(conversation.id, "");
       setText("");
       setCaret(0);
       closePreview();
       window.requestAnimationFrame(() => textareaRef.current?.focus());
     },
-    [closePreview, rememberSent],
+    [closePreview, conversation.id, rememberSent, setDraft],
   );
 
   const sendValue = useCallback(
@@ -243,9 +294,12 @@ export function Composer({ conversation }: ComposerProps) {
     [commandMatches],
   );
 
-  const completeToken = useCallback(() => {
+  /** Completes the nick/channel before the caret; false when nothing to complete. */
+  const completeToken = useCallback((): boolean => {
     const element = textareaRef.current;
-    if (!element) return;
+    if (!element) return false;
+    // Only complete a collapsed caret sitting right after a word.
+    if ((element.selectionEnd ?? 0) !== (element.selectionStart ?? 0)) return false;
     const position = element.selectionStart ?? text.length;
     const before = text.slice(0, position);
     const channelToken = /(^|\s)(#[\w[\]\\`^{}|.-]*)$/.exec(before);
@@ -254,10 +308,11 @@ export function Composer({ conversation }: ComposerProps) {
       ? completeChannel(text, position, channelCandidates)
       : completeNickname(text, position, members);
 
-    if (!result.completed) return;
+    if (!result.completed) return false;
     setText(result.text);
     pendingCaretRef.current = result.caret;
     setCaret(result.caret);
+    return true;
   }, [channelCandidates, members, text]);
 
   const recallHistory = useCallback(
@@ -288,6 +343,9 @@ export function Composer({ conversation }: ComposerProps) {
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // While an IME is composing, Enter/Esc/Tab/arrows belong to the IME.
+    if (isImeComposing(event, composingRef.current)) return;
+
     if (event.key === "Escape") {
       if (previewOpen) {
         event.stopPropagation();
@@ -301,13 +359,23 @@ export function Composer({ conversation }: ComposerProps) {
       }
     }
 
-    if (event.key === "Tab") {
-      event.preventDefault();
+    // Tab completes a slash command or a nick/channel only when there is
+    // something to complete; otherwise (and always for Shift+Tab or with
+    // modifiers) it moves focus like any other field, so keyboard users can
+    // leave the composer.
+    if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey
+    ) {
       if (showCommands) {
+        event.preventDefault();
         applyCommand(commandIndex);
-      } else {
-        completeToken();
+        return;
       }
+      if (completeToken()) event.preventDefault();
       return;
     }
 
@@ -346,15 +414,14 @@ export function Composer({ conversation }: ComposerProps) {
     });
 
     if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
-      if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
-        return;
-      }
       if (showCommands) {
         event.preventDefault();
         applyCommand(commandIndex);
         return;
       }
-      if (previewOpen) {
+      // Plain Enter sends the translation only when "Enter sends" is on;
+      // otherwise ⌘/Ctrl+Enter (handled below) is the only send chord.
+      if (previewOpen && sendOnEnter) {
         event.preventDefault();
         void sendTranslated();
         return;
@@ -504,7 +571,20 @@ export function Composer({ conversation }: ComposerProps) {
                 aria-label="可编辑的译文"
                 rows={2}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
+                  if (isImeComposing(event)) return;
+                  const modEnter =
+                    event.key === "Enter" &&
+                    (event.metaKey || event.ctrlKey) &&
+                    !event.shiftKey;
+                  const enter = shouldSendOnEnter({
+                    key: event.key,
+                    shiftKey: event.shiftKey,
+                    isComposing: false,
+                    nativeIsComposing: event.nativeEvent.isComposing,
+                    keyCode: event.keyCode,
+                    sendOnEnter,
+                  });
+                  if (modEnter || enter) {
                     event.preventDefault();
                     void sendTranslated();
                   }
@@ -532,7 +612,7 @@ export function Composer({ conversation }: ComposerProps) {
               重新翻译
             </button>
             <span className="ml-auto text-[10.5px] text-[var(--text-quaternary)]">
-              Enter 发送译文 · Shift+Enter 换行
+              {sendOnEnter ? "Enter" : "⌘Enter"} 发送译文 · Shift+Enter 换行
             </span>
             <button
               type="button"
@@ -558,7 +638,7 @@ export function Composer({ conversation }: ComposerProps) {
           className="composer-textarea"
           value={text}
           rows={1}
-          placeholder={`发送消息到 ${conversation.name}…`}
+          placeholder={`发送消息到 ${conversation.name}… 输入 / 查看命令`}
           aria-label={`发送消息到 ${conversation.name}`}
           spellCheck={false}
           onChange={(event) => handleChange(event.target.value)}
@@ -607,27 +687,6 @@ export function Composer({ conversation }: ComposerProps) {
           >
             <Sparkles className="h-3 w-3" />
             翻译预览
-          </button>
-
-          <button
-            type="button"
-            className="composer-tool font-mono"
-            onClick={() => {
-              const element = textareaRef.current;
-              const position = element?.selectionStart ?? text.length;
-              if (text.startsWith("/")) {
-                element?.focus();
-                return;
-              }
-              const next = `${text.slice(0, position)}/${text.slice(position)}`;
-              setText(next);
-              const nextCaret = position + 1;
-              setCaret(nextCaret);
-              pendingCaretRef.current = nextCaret;
-            }}
-            title="输入 IRC 命令"
-          >
-            /
           </button>
 
           {byteLength > 380 ? (

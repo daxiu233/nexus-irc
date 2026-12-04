@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -11,6 +13,7 @@ import {
   MoreHorizontal,
   Plus,
   Search,
+  Server,
   Settings2,
   Star,
   StarOff,
@@ -19,15 +22,52 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { moveWithinGroup } from "@/lib/reorder";
+import { hasModKey } from "@/lib/shortcuts";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, serverInitials } from "@/stores/chat-store";
+import { useServerBufferStore } from "@/stores/server-buffer-store";
 import type { Conversation } from "@/types/ipc";
+import { isImeComposing } from "@/lib/composer";
+import { connectionLabel } from "@/components/layout/network-rail";
 
 interface ChannelSidebarProps {
   width: number;
 }
 
 type SectionKey = "favorites" | "channels" | "dms";
+
+const SECTIONS_KEY = "nexus.sidebar.sections.v1";
+const DEFAULT_SECTIONS: Record<SectionKey, boolean> = {
+  favorites: true,
+  channels: true,
+  dms: true,
+};
+
+/** Expanded/collapsed state of the sidebar groups, remembered across launches. */
+export function readSections(): Record<SectionKey, boolean> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SECTIONS_KEY) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    const sections = { ...DEFAULT_SECTIONS };
+    for (const key of Object.keys(sections) as SectionKey[]) {
+      if (typeof parsed[key] === "boolean") sections[key] = parsed[key] as boolean;
+    }
+    return sections;
+  } catch {
+    return { ...DEFAULT_SECTIONS };
+  }
+}
+
+function writeSections(sections: Record<SectionKey, boolean>): void {
+  try {
+    window.localStorage.setItem(SECTIONS_KEY, JSON.stringify(sections));
+  } catch {
+    // Remembering collapsed groups is a convenience only.
+  }
+}
 type DropPosition = "before" | "after";
 
 interface DragState {
@@ -60,10 +100,20 @@ function UnreadBadge({ conversation }: { conversation: Conversation }) {
   return null;
 }
 
-function ChannelActions({ conversation }: { conversation: Conversation }) {
+type MoveHandler = ((direction: -1 | 1) => void) | null;
+
+function ChannelActions({
+  conversation,
+  onMoveUp,
+  onMoveDown,
+}: {
+  conversation: Conversation;
+  onMoveUp: MoveHandler;
+  onMoveDown: MoveHandler;
+}) {
   const toggleFavorite = useChatStore((state) => state.toggleFavorite);
   const toggleTranslation = useChatStore((state) => state.toggleTranslation);
-  const selectConversation = useChatStore((state) => state.selectConversation);
+  const markConversationRead = useChatStore((state) => state.markConversationRead);
   const openSettings = useAppStore((state) => state.openSettings);
   const pushToast = useAppStore((state) => state.pushToast);
 
@@ -89,9 +139,8 @@ function ChannelActions({ conversation }: { conversation: Conversation }) {
         >
           <DropdownMenu.Item
             className="menu-item"
-            onSelect={() => {
-              void selectConversation(conversation.id);
-            }}
+            disabled={conversation.unreadCount === 0 && conversation.mentionCount === 0}
+            onSelect={() => markConversationRead(conversation.id)}
           >
             <CheckCheck className="h-3.5 w-3.5" />
             标记为已读
@@ -126,6 +175,29 @@ function ChannelActions({ conversation }: { conversation: Conversation }) {
             <Copy className="h-3.5 w-3.5" />
             复制名称
           </DropdownMenu.Item>
+          {onMoveUp || onMoveDown ? (
+            <>
+              <DropdownMenu.Separator className="menu-separator" />
+              <DropdownMenu.Item
+                className="menu-item"
+                disabled={!onMoveUp}
+                onSelect={() => onMoveUp?.(-1)}
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+                上移
+                <span className="ml-auto pl-4 text-[11px] text-[var(--text-tertiary)]">⌥⌘↑</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="menu-item"
+                disabled={!onMoveDown}
+                onSelect={() => onMoveDown?.(1)}
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+                下移
+                <span className="ml-auto pl-4 text-[11px] text-[var(--text-tertiary)]">⌥⌘↓</span>
+              </DropdownMenu.Item>
+            </>
+          ) : null}
           <DropdownMenu.Separator className="menu-separator" />
           <DropdownMenu.Item
             className="menu-item"
@@ -150,9 +222,12 @@ function ChannelRow({
   onDragOver,
   onDrop,
   onDragEnd,
+  onMove,
 }: {
   conversation: Conversation;
   group: SectionKey;
+  /** Keyboard/menu alternative to drag-and-drop; null at the group edge. */
+  onMove: { up: MoveHandler; down: MoveHandler };
   dragState: DragState | null;
   dropTarget: DropTarget | null;
   onSelect: (conversationId: string) => void;
@@ -185,14 +260,13 @@ function ChannelRow({
   return (
     <div
       className={cn(
-        "channel-row group/row cursor-grab active:cursor-grabbing",
+        "channel-row group/row",
         dragging && "opacity-40",
       )}
       data-active={active}
       data-unread={unread}
       data-dragging={dragging || undefined}
       draggable
-      title="拖动排序"
       onDragStart={(event) => onDragStart(event, conversation, group)}
       onDragOver={(event) => onDragOver(event, conversation, group)}
       onDrop={(event) => onDrop(event, conversation, group)}
@@ -211,12 +285,24 @@ function ChannelRow({
         type="button"
         className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
         aria-current={active ? "page" : undefined}
+        aria-keyshortcuts="Alt+Meta+ArrowUp Alt+Meta+ArrowDown"
         onClick={() => onSelect(conversation.id)}
+        onKeyDown={(event) => {
+          if (!event.altKey || !hasModKey(event)) return;
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          const handler = event.key === "ArrowUp" ? onMove.up : onMove.down;
+          event.preventDefault();
+          if (!handler) return;
+          const button = event.currentTarget;
+          handler(event.key === "ArrowUp" ? -1 : 1);
+          // Keep keyboard focus on the moved row after it re-renders.
+          window.requestAnimationFrame(() => button.focus());
+        }}
       >
         {conversation.kind === "dm" ? (
           <span className="relative shrink-0">
+            {/* No presence dot: IRC does not tell us whether the peer is online. */}
             <Avatar nick={conversation.name} size="xs" className="rounded-full" />
-            <span className="absolute -bottom-px -right-px h-[5px] w-[5px] rounded-full bg-[var(--green-bright)] ring-[1.5px] ring-[var(--bg-sidebar)]" />
           </span>
         ) : (
           <Hash
@@ -236,7 +322,11 @@ function ChannelRow({
         ) : null}
         <UnreadBadge conversation={conversation} />
       </button>
-      <ChannelActions conversation={conversation} />
+      <ChannelActions
+        conversation={conversation}
+        onMoveUp={onMove.up}
+        onMoveDown={onMove.down}
+      />
     </div>
   );
 }
@@ -277,6 +367,27 @@ function SidebarSection({
   );
 }
 
+/** Opens the network's server buffer (MOTD, notices, numerics, errors). */
+function ServerBufferEntry({ serverId }: { serverId: string }) {
+  const openServerId = useServerBufferStore((state) => state.openServerId);
+  const open = useServerBufferStore((state) => state.open);
+  const active = openServerId === serverId;
+  return (
+    <button
+      type="button"
+      className={cn(
+        "mb-1 flex h-8 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]",
+        active && "bg-[var(--bg-selected)] text-[var(--text-primary)]",
+      )}
+      aria-current={active ? "page" : undefined}
+      onClick={() => void open(serverId)}
+    >
+      <Server className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="truncate">服务器消息</span>
+    </button>
+  );
+}
+
 export function ChannelSidebar({ width }: ChannelSidebarProps) {
   const activeServerId = useChatStore((state) => state.activeServerId);
   const servers = useChatStore((state) => state.servers);
@@ -291,11 +402,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const suppressSelection = useRef(false);
-  const [sections, setSections] = useState<Record<SectionKey, boolean>>({
-    favorites: true,
-    channels: true,
-    dms: true,
-  });
+  const [sections, setSections] = useState<Record<SectionKey, boolean>>(readSections);
 
   const activeServer = servers.find((server) => server.config.id === activeServerId);
   const serverConversations = useMemo(
@@ -337,7 +444,11 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   );
 
   const toggleSection = (section: SectionKey) => {
-    setSections((current) => ({ ...current, [section]: !current[section] }));
+    setSections((current) => {
+      const next = { ...current, [section]: !current[section] };
+      writeSections(next);
+      return next;
+    });
   };
 
   const resetDrag = () => {
@@ -350,6 +461,9 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
 
   const selectRow = (conversationId: string) => {
     if (suppressSelection.current) return;
+    // Re-selecting the active conversation does not change the store, so
+    // leave the server buffer explicitly.
+    useServerBufferStore.getState().close();
     void selectConversation(conversationId);
   };
 
@@ -447,8 +561,23 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     resetDrag();
   };
 
+  const moveHandlers = (conversation: Conversation, group: SectionKey) => {
+    // Reordering a filtered list would be ambiguous; only offer it unfiltered.
+    if (normalizedQuery) return { up: null, down: null };
+    const groupIds = (
+      group === "favorites" ? favorites : group === "channels" ? channels : dms
+    ).map((entry) => entry.id);
+    const serverOrder = serverConversations.map((entry) => entry.id);
+    const make = (direction: -1 | 1): MoveHandler => {
+      const next = moveWithinGroup(serverOrder, groupIds, conversation.id, direction);
+      return next ? () => void reorderConversations(conversation.serverId, next) : null;
+    };
+    return { up: make(-1), down: make(1) };
+  };
+
   const renderConversation = (conversation: Conversation, group: SectionKey) => (
     <ChannelRow
+      onMove={moveHandlers(conversation, group)}
       key={`${group}-${conversation.id}`}
       conversation={conversation}
       group={group}
@@ -468,12 +597,12 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
       style={{ width, minWidth: width, maxWidth: width }}
       aria-label="频道与私信"
     >
-      <div className="flex h-[47px] flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-2.5">
+      <div className="flex h-[calc(var(--pane-header-height)+1px)] flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-2.5">
         <span
           className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[6px] bg-[var(--bg-elevated)] text-[9px] font-bold text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
           aria-hidden="true"
         >
-          {activeServer?.config.name.slice(0, 2).toLocaleUpperCase() ?? "IRC"}
+          {activeServer ? serverInitials(activeServer.config.name).toLocaleUpperCase() : "IRC"}
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
@@ -528,6 +657,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
             placeholder="筛选频道"
             aria-label="筛选频道与私信"
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Escape") {
                 event.stopPropagation();
                 setQuery("");
@@ -561,6 +691,8 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           setDropTarget(null);
         }}
       >
+        {activeServerId ? <ServerBufferEntry serverId={activeServerId} /> : null}
+
         {favorites.length > 0 ? (
           <SidebarSection
             title="收藏"
@@ -630,11 +762,15 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
       <div className="flex h-[34px] flex-none items-center gap-1.5 border-t border-[var(--border-subtle)] px-2.5 text-[10.5px] text-[var(--text-tertiary)]">
         <MessageSquare className="h-3 w-3" />
         <span className="truncate">
-          {activeServer?.config.nick ?? "shimeng"}@{activeServer?.config.host ?? "—"}
+          {activeServer
+            ? `${activeServer.config.nick || "—"}@${activeServer.config.host || "—"}`
+            : "未选择网络"}
         </span>
-        <span className="ml-auto rounded bg-[var(--bg-hover)] px-1.5 py-0.5 font-medium text-[var(--text-tertiary)]">
-          IRCv3
-        </span>
+        {activeServer ? (
+          <span className="ml-auto shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 font-medium text-[var(--text-tertiary)]">
+            {connectionLabel(activeServer.status.state)}
+          </span>
+        ) : null}
       </div>
     </aside>
   );
