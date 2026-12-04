@@ -391,6 +391,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   applyPreferences: (preferences) => {
+    try {
+      window.localStorage.setItem(THEME_KEY, preferences.theme);
+    } catch {
+      // Ignore private-mode failures.
+    }
     set({
       theme: preferences.theme,
       density: preferences.density,

@@ -19,21 +19,27 @@ pub fn run() {
         )
         .init();
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    if std::env::var_os("NEXUSIRC_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
+    }
+    builder
         .setup(|app| {
             let state = tauri::async_runtime::block_on(state::AppState::initialize(app.handle()))?;
+            let initial_theme = tauri::async_runtime::block_on(state.storage.get_preferences())
+                .map(|preferences| preferences.theme)
+                .unwrap_or_default();
             app.manage(state);
+            apply_native_theme(app.handle(), initial_theme);
             if let Some(window) = app.get_webview_window("main") {
-                paint_window_background(&window);
                 let handle = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::ThemeChanged(_) = event {
-                        paint_window_background(&handle);
+                        paint_window_background(&handle, None);
                     }
                 });
             }
@@ -86,12 +92,33 @@ pub fn run() {
         .expect("error while running Nexus IRC");
 }
 
+pub(crate) fn apply_native_theme<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    theme: models::Theme,
+) {
+    let native_theme = match theme {
+        models::Theme::Light => Some(tauri::Theme::Light),
+        models::Theme::Dark => Some(tauri::Theme::Dark),
+        models::Theme::System => None,
+    };
+    app.set_theme(native_theme);
+    for label in ["main", "settings"] {
+        if let Some(window) = app.get_webview_window(label) {
+            paint_window_background(&window, native_theme);
+        }
+    }
+}
+
 /// Native window background matching the system appearance, so a dark-mode
 /// launch does not flash white before the webview paints. Mirrors the
 /// pre-CSS colours in index.html.
-fn paint_window_background<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
-    let color = match window.theme() {
-        Ok(tauri::Theme::Dark) => tauri::window::Color(0x1a, 0x1a, 0x1c, 0xff),
+fn paint_window_background<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    explicit: Option<tauri::Theme>,
+) {
+    let resolved = explicit.or_else(|| window.theme().ok());
+    let color = match resolved {
+        Some(tauri::Theme::Dark) => tauri::window::Color(0x1a, 0x1a, 0x1c, 0xff),
         _ => tauri::window::Color(0xf1, 0xf1, 0xf3, 0xff),
     };
     if let Err(error) = window.set_background_color(Some(color)) {

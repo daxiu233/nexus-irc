@@ -13,7 +13,6 @@ import {
   Languages,
   Loader2,
   Lock,
-  MessageSquare,
   Server,
   ShieldCheck,
   Sparkles,
@@ -613,11 +612,14 @@ export function Onboarding() {
         data-tauri-drag-region
         aria-hidden="true"
       />
-      <aside className="relative hidden w-[34%] min-w-[320px] max-w-[390px] flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-8 py-8 lg:flex">
+      <aside className="relative hidden w-[34%] min-w-[320px] max-w-[390px] flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-8 pb-8 pt-12 lg:flex">
         <div className="flex items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--accent)] shadow-sm">
-            <MessageSquare className="h-4 w-4" strokeWidth={2} />
-          </span>
+          <img
+            src="/nexus-icon.svg"
+            alt=""
+            className="h-9 w-9 shrink-0 rounded-[10px] shadow-sm"
+            draggable={false}
+          />
           <div>
             <div className="text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
               Nexus IRC
@@ -652,7 +654,7 @@ export function Onboarding() {
             {
               icon: Languages,
               title: "原文 + 译文",
-              detail: "外语消息自动翻译，原文永不丢失。",
+              detail: "按需开启双语翻译，原文永不丢失。",
             },
             {
               icon: ShieldCheck,

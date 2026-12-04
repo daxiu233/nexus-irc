@@ -527,14 +527,18 @@ pub async fn get_preferences(state: State<'_, AppState>) -> AppResult<Preference
 
 #[tauri::command]
 pub async fn save_preferences(
+    app: AppHandle,
     state: State<'_, AppState>,
     preferences: Preferences,
 ) -> AppResult<()> {
-    state.storage.save_preferences(&preferences).await
+    state.storage.save_preferences(&preferences).await?;
+    crate::apply_native_theme(&app, preferences.theme);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn set_preference(
+    app: AppHandle,
     state: State<'_, AppState>,
     key: String,
     value: serde_json::Value,
@@ -551,6 +555,8 @@ pub async fn set_preference(
     state.storage.save_preferences(&preferences).await?;
     if key_copy == "allowCloudTranslation" {
         state.translation.invalidate_providers();
+    } else if key_copy == "theme" {
+        crate::apply_native_theme(&app, preferences.theme);
     }
     Ok(())
 }

@@ -19,10 +19,14 @@ impl AppState {
     pub async fn initialize(app: &tauri::AppHandle) -> AppResult<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let app_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| AppError::internal(error.to_string()))?;
+        let app_dir = match std::env::var_os("NEXUSIRC_DATA_DIR").filter(|value| !value.is_empty())
+        {
+            Some(path) => std::path::PathBuf::from(path),
+            None => app
+                .path()
+                .app_data_dir()
+                .map_err(|error| AppError::internal(error.to_string()))?,
+        };
         std::fs::create_dir_all(&app_dir)?;
 
         let storage = Arc::new(Storage::connect(&app_dir.join("nexusirc.db")).await?);

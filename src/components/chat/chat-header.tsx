@@ -144,13 +144,13 @@ export function ChatHeader({
           <Tooltip label={`${memberPanelVisible ? "隐藏" : "显示"}成员列表`}>
             <button
               type="button"
-              className="ui-icon-button gap-1"
+              className={cn("ui-icon-button gap-1.5", memberCount > 0 && "w-auto px-2")}
               /* No accent fill: the visible member panel already shows the state. */
               aria-label={memberPanelVisible ? "隐藏成员列表" : "显示成员列表"}
               aria-pressed={memberPanelVisible}
               onClick={() => setMemberPanelVisible(!memberPanelVisible)}
             >
-              <Users className="h-4 w-4" />
+              <Users className="h-4 w-4 shrink-0" />
               {memberCount > 0 ? (
                 <span className="text-[12px] tabular-nums text-[var(--text-tertiary)]">
                   {memberCount}
@@ -275,8 +275,8 @@ function TopicBar({ topic }: { topic: string }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <div className="flex items-start gap-2 border-t border-[var(--border-subtle)] px-4 py-1.5 text-[12.5px] leading-5 text-[var(--text-tertiary)]">
-      <span className="mt-[1px] shrink-0 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
-        Topic
+      <span className="mt-[1px] shrink-0 text-[11px] font-semibold tracking-[0.02em] text-[var(--text-tertiary)]">
+        主题
       </span>
       <IrcText
         text={expanded ? topic : topic.replace(/\s*\n\s*/g, " ")}
