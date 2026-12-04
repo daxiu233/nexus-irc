@@ -28,6 +28,15 @@ pub fn run() {
         .setup(|app| {
             let state = tauri::async_runtime::block_on(state::AppState::initialize(&app.handle()))?;
             app.manage(state);
+            if let Some(window) = app.get_webview_window("main") {
+                paint_window_background(&window);
+                let handle = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::ThemeChanged(_) = event {
+                        paint_window_background(&handle);
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -73,4 +82,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nexus IRC");
+}
+
+/// Native window background matching the system appearance, so a dark-mode
+/// launch does not flash white before the webview paints. Mirrors the
+/// pre-CSS colours in index.html.
+fn paint_window_background<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let color = match window.theme() {
+        Ok(tauri::Theme::Dark) => tauri::window::Color(0x1a, 0x1a, 0x1c, 0xff),
+        _ => tauri::window::Color(0xf1, 0xf1, 0xf3, 0xff),
+    };
+    if let Err(error) = window.set_background_color(Some(color)) {
+        tracing::debug!(%error, "failed to set window background colour");
+    }
 }
