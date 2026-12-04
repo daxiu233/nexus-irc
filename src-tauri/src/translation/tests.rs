@@ -712,6 +712,7 @@ fn sample_server() -> ServerConfig {
         auto_connect: false,
         client_cert_path: None,
         proxy_id: None,
+        send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
     }
 }
 
@@ -890,4 +891,83 @@ async fn test_provider_health_check_uses_ollama_tags_endpoint() {
     let requests = server.requests.lock().expect("requests");
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path_only(), "/api/tags");
+}
+
+struct CountingSecretStore {
+    inner: MemorySecretStore,
+    gets: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl SecretStore for CountingSecretStore {
+    async fn set(&self, key: &str, value: &str) -> crate::error::AppResult<()> {
+        self.inner.set(key, value).await
+    }
+
+    async fn get(&self, key: &str) -> crate::error::AppResult<Option<String>> {
+        self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.get(key).await
+    }
+
+    async fn delete(&self, key: &str) -> crate::error::AppResult<()> {
+        self.inner.delete(key).await
+    }
+}
+
+#[tokio::test]
+async fn loaded_providers_are_cached_until_invalidated() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let storage = Arc::new(
+        Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage"),
+    );
+    let provider = provider_config(
+        ProviderKind::Ollama,
+        "http://127.0.0.1:9",
+        Some("llama-test"),
+        false,
+        json!({}),
+    );
+    storage
+        .save_provider(&provider)
+        .await
+        .expect("save provider");
+    let key = format!("provider/{}/api_key", provider.id);
+    storage
+        .set_provider_secret_ref(&provider.id, Some(&key))
+        .await
+        .expect("secret ref");
+    let credentials = Arc::new(CountingSecretStore {
+        inner: MemorySecretStore::new(),
+        gets: std::sync::atomic::AtomicUsize::new(0),
+    });
+    credentials.set(&key, "secret").await.expect("set secret");
+    let service = TranslationService::new(
+        Arc::clone(&storage),
+        Arc::clone(&credentials) as Arc<dyn SecretStore>,
+        reqwest::Client::new(),
+        EventBus::new(8),
+    );
+    let gets = || credentials.gets.load(std::sync::atomic::Ordering::SeqCst);
+
+    load_provider(&service.inner, Some(&provider.id))
+        .await
+        .expect("first load");
+    load_provider(&service.inner, Some(&provider.id))
+        .await
+        .expect("cached load");
+    assert_eq!(gets(), 1, "second load must not touch the keychain");
+
+    load_provider(&service.inner, None).await.expect("default");
+    load_provider(&service.inner, None)
+        .await
+        .expect("default cached");
+    assert_eq!(gets(), 2);
+
+    service.invalidate_providers();
+    load_provider(&service.inner, Some(&provider.id))
+        .await
+        .expect("reload after invalidation");
+    assert_eq!(gets(), 3);
 }

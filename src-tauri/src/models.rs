@@ -184,6 +184,30 @@ pub struct ServerConfig {
     pub auto_connect: bool,
     pub client_cert_path: Option<String>,
     pub proxy_id: Option<String>,
+    /// Sustained interval between outbound lines once the initial burst is
+    /// spent (flood control). Clamped to `SEND_INTERVAL_RANGE_MS`.
+    #[serde(default = "default_send_interval_ms")]
+    pub send_interval_ms: u32,
+}
+
+pub const DEFAULT_SEND_INTERVAL_MS: u32 = 2_000;
+pub const SEND_INTERVAL_RANGE_MS: std::ops::RangeInclusive<u32> = 200..=10_000;
+
+fn default_send_interval_ms() -> u32 {
+    DEFAULT_SEND_INTERVAL_MS
+}
+
+/// Clamps a user-supplied send interval into the supported range; 0 means
+/// "use the default".
+pub fn clamp_send_interval_ms(value: u32) -> u32 {
+    if value == 0 {
+        DEFAULT_SEND_INTERVAL_MS
+    } else {
+        value.clamp(
+            *SEND_INTERVAL_RANGE_MS.start(),
+            *SEND_INTERVAL_RANGE_MS.end(),
+        )
+    }
 }
 
 impl Default for ServerConfig {
@@ -207,6 +231,7 @@ impl Default for ServerConfig {
             auto_connect: true,
             client_cert_path: None,
             proxy_id: None,
+            send_interval_ms: DEFAULT_SEND_INTERVAL_MS,
         }
     }
 }
@@ -557,6 +582,22 @@ mod tests {
                 .is_err()
         );
         assert!(proxy_input("socks5", "127.0.0.1", 0).validate().is_err());
+    }
+
+    #[test]
+    fn send_interval_is_clamped_and_defaults_when_missing() {
+        assert_eq!(clamp_send_interval_ms(0), DEFAULT_SEND_INTERVAL_MS);
+        assert_eq!(clamp_send_interval_ms(50), 200);
+        assert_eq!(clamp_send_interval_ms(1_500), 1_500);
+        assert_eq!(clamp_send_interval_ms(60_000), 10_000);
+
+        let mut json = serde_json::to_value(ServerConfig::default()).expect("serialize");
+        assert_eq!(json["sendIntervalMs"], DEFAULT_SEND_INTERVAL_MS);
+        json.as_object_mut()
+            .expect("object")
+            .remove("sendIntervalMs");
+        let parsed: ServerConfig = serde_json::from_value(json).expect("old config parses");
+        assert_eq!(parsed.send_interval_ms, DEFAULT_SEND_INTERVAL_MS);
     }
 
     #[test]

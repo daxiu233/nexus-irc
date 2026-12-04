@@ -62,8 +62,7 @@ impl DeepLProvider {
     }
 
     fn auth_header(&self) -> Result<HeaderValue, TranslateError> {
-        HeaderValue::from_str(&format!("DeepL-Auth-Key {}", self.secret))
-            .map_err(|_| TranslateError::Auth)
+        common::sensitive_header(&format!("DeepL-Auth-Key {}", self.secret))
     }
 }
 

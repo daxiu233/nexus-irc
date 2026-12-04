@@ -70,8 +70,7 @@ impl OpenAiProvider {
 
     fn headers(&self) -> Result<HeaderMap, TranslateError> {
         let mut headers = HeaderMap::new();
-        let value = HeaderValue::from_str(&format!("Bearer {}", self.secret))
-            .map_err(|_| TranslateError::Auth)?;
+        let value = common::sensitive_header(&format!("Bearer {}", self.secret))?;
         headers.insert(AUTHORIZATION, value);
         if let Some(organization) = self.organization.as_ref() {
             let value = HeaderValue::from_str(organization)

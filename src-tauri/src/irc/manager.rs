@@ -131,6 +131,40 @@ impl IrcManager {
         Ok(Arc::new(ProxyConnector::new(record.config, password)))
     }
 
+    /// Applies an edited server config to a running session: when anything the
+    /// connection depends on changed, the session is restarted with the new
+    /// config (`connect` alone returns early while already connected).
+    /// Returns whether a reconnect happened.
+    pub async fn apply_updated_config(
+        &self,
+        previous: &ServerConfig,
+        updated: ServerConfig,
+    ) -> AppResult<bool> {
+        if !requires_reconnect(previous, &updated) {
+            return Ok(false);
+        }
+        let running = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&updated.id)
+            .is_some_and(|session| {
+                matches!(
+                    session.snapshot().state,
+                    ConnectionState::Connecting
+                        | ConnectionState::Authenticating
+                        | ConnectionState::Connected
+                        | ConnectionState::Reconnecting
+                )
+            });
+        if !running {
+            return Ok(false);
+        }
+        self.disconnect(&updated.id).await?;
+        self.connect(updated).await?;
+        Ok(true)
+    }
+
     pub async fn disconnect(&self, server_id: &str) -> AppResult<()> {
         let handle = self
             .sessions
@@ -196,6 +230,19 @@ impl IrcManager {
     }
 }
 
+/// Whether a config edit affects the live connection. The display name and
+/// the auto-connect flag do not; every other field (address, TLS, identity,
+/// auth, proxy, flood control, and any field added later) does.
+fn requires_reconnect(previous: &ServerConfig, updated: &ServerConfig) -> bool {
+    let comparable = |config: &ServerConfig| {
+        let mut config = config.clone();
+        config.name = String::new();
+        config.auto_connect = false;
+        serde_json::to_value(config).ok()
+    };
+    comparable(previous) != comparable(updated)
+}
+
 fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
     if config.id.trim().is_empty() {
         return Err(AppError::invalid("server id is required"));
@@ -236,6 +283,7 @@ fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
     if config.realname.contains(['\r', '\n', '\0']) {
         return Err(AppError::invalid("real name contains an invalid character"));
     }
+    config.send_interval_ms = crate::models::clamp_send_interval_ms(config.send_interval_ms);
 
     Ok(())
 }
@@ -291,6 +339,7 @@ mod tests {
             auto_connect: true,
             client_cert_path: None,
             proxy_id: None,
+            send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
         }
     }
 
@@ -1065,6 +1114,153 @@ mod tests {
 
         manager.disconnect("test-server").await.expect("disconnect");
         proxy_task.abort();
+        mock_task.abort();
+    }
+
+    #[test]
+    fn only_connection_relevant_edits_require_a_reconnect() {
+        let base = test_config(6667);
+        let mut renamed = base.clone();
+        renamed.name = "Renamed".to_string();
+        renamed.auto_connect = !base.auto_connect;
+        assert!(!requires_reconnect(&base, &renamed));
+        let mut new_nick = base.clone();
+        new_nick.nick = "someone_else".to_string();
+        assert!(requires_reconnect(&base, &new_nick));
+        let mut slower = base.clone();
+        slower.send_interval_ms = 5_000;
+        assert!(requires_reconnect(&base, &slower));
+    }
+
+    #[tokio::test]
+    async fn message_persisted_event_fires_only_after_the_row_is_stored() {
+        let (_directory, storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        inject
+            .send(":alice!a@h PRIVMSG #test :translate me".to_string())
+            .expect("inject privmsg");
+        let persisted = timeout(Duration::from_secs(5), async {
+            loop {
+                match event_rx.recv().await {
+                    Ok(AppEvent::MessagePersisted { message })
+                        if message.content == "translate me" =>
+                    {
+                        return message;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("MessagePersisted emitted");
+        // The translation listener reacts to this event, so the row must
+        // already be readable when it arrives.
+        assert!(
+            storage
+                .get_message(&persisted.id)
+                .await
+                .expect("read message")
+                .is_some()
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    async fn next_member_event(
+        receiver: &mut broadcast::Receiver<AppEvent>,
+        duration: Duration,
+    ) -> AppEvent {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Ok(event @ AppEvent::MembersDelta { .. })
+                    | Ok(event @ AppEvent::MembersUpdated { .. }) => return event,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("member event")
+    }
+
+    fn expect_delta(event: AppEvent) -> (Vec<(String, String)>, Vec<String>) {
+        match event {
+            AppEvent::MembersDelta {
+                upserted, removed, ..
+            } => (
+                upserted
+                    .into_iter()
+                    .map(|member| (member.nick, member.prefix))
+                    .collect(),
+                removed,
+            ),
+            other => panic!("expected a member delta, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn member_changes_are_sent_as_deltas() {
+        let (_directory, _storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        for line in [
+            ":tester!u@h JOIN #test",
+            ":mock 353 tester = #test :@tester bob",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(wait_for_members(&mut event_rx, &["bob", "tester"], Duration::from_secs(5)).await);
+
+        let wait = Duration::from_secs(5);
+        inject
+            .send(":alice!a@h JOIN #test".to_string())
+            .expect("join");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (vec![("alice".to_string(), String::new())], Vec::new())
+        );
+
+        inject
+            .send(":alice!a@h NICK alicia".to_string())
+            .expect("nick");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (
+                vec![("alicia".to_string(), String::new())],
+                vec!["alice".to_string()]
+            )
+        );
+
+        inject
+            .send(":tester!u@h MODE #test +o alicia".to_string())
+            .expect("mode");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (vec![("alicia".to_string(), "@".to_string())], Vec::new())
+        );
+
+        inject
+            .send(":alicia!a@h PART #test :bye".to_string())
+            .expect("part");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (Vec::new(), vec!["alicia".to_string()])
+        );
+
+        inject
+            .send(":bob!b@h QUIT :gone".to_string())
+            .expect("quit");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (Vec::new(), vec!["bob".to_string()])
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
         mock_task.abort();
     }
 }

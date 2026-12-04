@@ -26,8 +26,7 @@
         "trafficLightPosition": {
           "x": 18,
           "y": 18
-        },
-        "backgroundColor": "#f5f5f7"
+        }
       }
     ],
     "security": {

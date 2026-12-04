@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isDesktopRuntime } from "@/services/api";
 import { useChatStore } from "@/stores/chat-store";
+import { useServerBufferStore } from "@/stores/server-buffer-store";
 import { useAppStore } from "@/stores/app-store";
 import { notifyForMessage } from "@/services/notifications";
 import { announcementFor, useAnnouncer } from "@/services/announcer";
@@ -29,6 +30,12 @@ interface TranslationEvent {
 interface MembersEvent {
   conversationId: string;
   members: Member[];
+}
+
+interface MembersDeltaEvent {
+  conversationId: string;
+  upserted: Member[];
+  removed: string[];
 }
 
 type Registration = () => Promise<UnlistenFn>;
@@ -114,6 +121,10 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
       () =>
         listen<Message>("irc://message", ({ payload }) =>
           run(() => {
+            if (payload.conversationId === null) {
+              useServerBufferStore.getState().append(payload);
+              return;
+            }
             useChatStore.getState().appendMessage(payload);
             void notifyForMessage(payload);
             announceMessage(payload);
@@ -138,6 +149,18 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
               .getState()
               .updateMembers(payload.conversationId, payload.members),
           ),
+        ),
+      () =>
+        listen<MembersDeltaEvent>("irc://members-delta", ({ payload }) =>
+          run(() =>
+            useChatStore
+              .getState()
+              .applyMemberDelta(payload.conversationId, payload.upserted, payload.removed),
+          ),
+        ),
+      () =>
+        listen("irc://members-resync", () =>
+          run(() => void useChatStore.getState().resyncMembers()),
         ),
       () =>
         listen<ProviderHealth>("translation://provider-health", ({ payload }) =>

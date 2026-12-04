@@ -20,7 +20,7 @@ import {
 } from "@/components/settings/settings-controls";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/errors";
-import { providerInitial, providerKindLabel } from "@/lib/provider";
+import { needsInsecureHttpOptIn, providerInitial, providerKindLabel } from "@/lib/provider";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -43,6 +43,7 @@ interface ProviderFormState {
   enabled: boolean;
   isDefault: boolean;
   isFallback: boolean;
+  allowInsecureHttp: boolean;
 }
 
 function formFromProvider(provider: ProviderConfig | null): ProviderFormState {
@@ -55,6 +56,7 @@ function formFromProvider(provider: ProviderConfig | null): ProviderFormState {
       enabled: true,
       isDefault: false,
       isFallback: false,
+      allowInsecureHttp: false,
     };
   }
   return {
@@ -65,6 +67,7 @@ function formFromProvider(provider: ProviderConfig | null): ProviderFormState {
     enabled: provider.enabled,
     isDefault: provider.isDefault,
     isFallback: provider.isFallback,
+    allowInsecureHttp: provider.config?.allowInsecureHttp === true,
   };
 }
 
@@ -119,7 +122,10 @@ function ProviderFormDialog({
         enabled: form.enabled,
         isDefault: form.isDefault,
         isFallback: form.isFallback,
-        config: provider?.config ?? {},
+        config: {
+          ...(provider?.config ?? {}),
+          allowInsecureHttp: form.allowInsecureHttp,
+        },
       };
       const saved = await api.saveProvider(input);
       if (secret.trim()) {
@@ -259,6 +265,19 @@ function ProviderFormDialog({
                 />
               </div>
             </div>
+
+            {needsInsecureHttpOptIn(form.kind, form.baseUrl) ? (
+              <div className="flex items-start justify-between gap-3 rounded-lg border border-[var(--red)]/20 px-3 py-2">
+                <span className="text-[10.5px] leading-4 text-[var(--text-secondary)]">
+                  这是远程的 HTTP 地址：API Key 和消息内容会以明文传输。仅在你信任这段网络时开启。
+                </span>
+                <Switch
+                  checked={form.allowInsecureHttp}
+                  onCheckedChange={(value) => update("allowInsecureHttp", value)}
+                  label="允许不安全的 HTTP"
+                />
+              </div>
+            ) : null}
 
             {error ? (
               <div className="flex items-start gap-2 rounded-md border border-[var(--red)]/20 bg-[var(--bg-message-mention)] px-3 py-2 text-[10.5px] leading-4 text-[var(--red)]">

@@ -29,6 +29,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::codec::Framed;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const OUT_QUEUE_CAPACITY: usize = 256;
 const CAP_LS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -236,10 +237,11 @@ fn session_closed() -> AppError {
     AppError::unavailable("IRC session is no longer running")
 }
 
+/// Passwords for the current connection, wiped from memory when dropped.
 struct Secrets {
-    server_password: Option<String>,
-    nick_password: Option<String>,
-    sasl_password: Option<String>,
+    server_password: Option<Zeroizing<String>>,
+    nick_password: Option<Zeroizing<String>>,
+    sasl_password: Option<Zeroizing<String>>,
 }
 
 enum SaslState {
@@ -258,29 +260,30 @@ struct PendingEcho {
     sent_at: Instant,
 }
 
-/// Outbound flood control, modelled on irssi's defaults (5 lines at once,
-/// then one line every ~2 s). The previous 2 lines/s sustained rate tripped
-/// Excess Flood on Libera/OFTC when pasting long text.
+/// Outbound flood control, modelled on irssi's defaults: a burst of 5 lines,
+/// then one line per `ServerConfig::send_interval_ms` (2 s by default; a
+/// faster sustained rate trips Excess Flood on Libera/OFTC when pasting).
 const RATE_BURST: f64 = 5.0;
-const RATE_LINES_PER_SEC: f64 = 0.5;
 
 struct RateLimiter {
     tokens: f64,
     last: Instant,
+    lines_per_sec: f64,
 }
 
 impl RateLimiter {
-    fn new() -> Self {
+    fn new(interval: Duration) -> Self {
         Self {
             tokens: RATE_BURST,
             last: Instant::now(),
+            lines_per_sec: 1.0 / interval.as_secs_f64().max(0.001),
         }
     }
 
     fn refill(&mut self, now: Instant) {
         let elapsed = now.duration_since(self.last).as_secs_f64();
         if elapsed > 0.0 {
-            self.tokens = (self.tokens + elapsed * RATE_LINES_PER_SEC).min(RATE_BURST);
+            self.tokens = (self.tokens + elapsed * self.lines_per_sec).min(RATE_BURST);
             self.last = now;
         }
     }
@@ -300,7 +303,7 @@ impl RateLimiter {
         if self.tokens >= 1.0 {
             now
         } else {
-            now + Duration::from_secs_f64((1.0 - self.tokens) / RATE_LINES_PER_SEC)
+            now + Duration::from_secs_f64((1.0 - self.tokens) / self.lines_per_sec)
         }
     }
 }
@@ -377,7 +380,7 @@ struct ConnectionCtx {
 }
 
 impl ConnectionCtx {
-    fn new(nick: String, secrets: Secrets) -> Self {
+    fn new(nick: String, secrets: Secrets, send_interval: Duration) -> Self {
         Self {
             isupport: Isupport::default(),
             cap: CapNegotiator::default(),
@@ -397,7 +400,7 @@ impl ConnectionCtx {
             ping_at: Instant::now() + PING_INTERVAL,
             awaiting_pong_since: None,
             out_queue: VecDeque::new(),
-            rate: RateLimiter::new(),
+            rate: RateLimiter::new(send_interval),
             pending_echoes: VecDeque::new(),
             seen_msgids: HashSet::new(),
             seen_msgid_order: VecDeque::new(),
@@ -476,7 +479,13 @@ enum ConnectionOutcome {
 /// unbounded; member-list snapshots go through `PendingMembers` instead.
 enum PersistJob {
     Conversation(Conversation),
-    Message(ChatMessage),
+    /// `announce`: emit `MessagePersisted` once written so auto-translation
+    /// only starts after the row exists (an instant cache hit could otherwise
+    /// try to attach its result to a message that is not stored yet).
+    Message {
+        message: ChatMessage,
+        announce: bool,
+    },
     Flush(oneshot::Sender<()>),
 }
 
@@ -773,7 +782,13 @@ impl SessionRuntime {
             }
         });
 
-        let mut ctx = ConnectionCtx::new(self.config.nick.clone(), secrets);
+        let mut ctx = ConnectionCtx::new(
+            self.config.nick.clone(),
+            secrets,
+            Duration::from_millis(u64::from(crate::models::clamp_send_interval_ms(
+                self.config.send_interval_ms,
+            ))),
+        );
         let outcome = self
             .connection_loop(&mut ctx, &mut sink, &mut line_rx, commands, stop)
             .await;
@@ -854,7 +869,7 @@ impl SessionRuntime {
         send_immediate(sink, "CAP LS 302", false).await?;
 
         if let Some(password) = ctx.secrets.server_password.as_deref() {
-            let line = format!("PASS :{password}");
+            let line = Zeroizing::new(format!("PASS :{password}"));
             validate_outbound_line(&line)
                 .map_err(|error| ConnectionOutcome::Fatal(error.message))?;
             send_immediate(sink, &line, false).await?;
@@ -1640,7 +1655,13 @@ impl SessionRuntime {
             other if other.is_error() => {
                 self.publish_server_error(raw, message, other as u16, args);
             }
-            _ => {}
+            // Channel metadata already reflected in the conversation.
+            other if matches!(other as u16, 328 | 329 | 333) => {}
+            other => {
+                // MOTD, LUSERS, WHOIS, LIST and every other informational
+                // numeric goes to the server buffer instead of being dropped.
+                self.publish_server_info(raw, message, other as u16, args);
+            }
         }
         Ok(())
     }
@@ -1698,7 +1719,7 @@ impl SessionRuntime {
         let Some(password) = ctx.secrets.nick_password.as_deref() else {
             return Ok(());
         };
-        let line = format!("PRIVMSG NickServ :IDENTIFY {password}");
+        let line = Zeroizing::new(format!("PRIVMSG NickServ :IDENTIFY {password}"));
         validate_outbound_line(&line).map_err(|_| {
             ConnectionOutcome::Fatal("NickServ password contains an invalid character".to_string())
         })?;
@@ -1759,7 +1780,10 @@ impl SessionRuntime {
                     pending.server_msgid = Some(msgid.to_string());
                     pending.raw_line = Some(raw.to_string());
                     self.redact_service_secrets(&mut pending);
-                    self.persist(PersistJob::Message(pending));
+                    self.persist(PersistJob::Message {
+                        message: pending,
+                        announce: false,
+                    });
                     ctx.remember_msgid(msgid);
                 }
                 return Ok(());
@@ -1864,7 +1888,7 @@ impl SessionRuntime {
             .batch()
             .is_some_and(|reference| ctx.batches.is_chathistory(reference));
         let content = parse_ctcp(text)
-            .map(|ctcp| ctcp.command.to_string())
+            .map(ctcp_reply_text)
             .unwrap_or_else(|| text.to_string());
         let chat_message = self.build_message(
             conversation.map(|conversation| conversation.id),
@@ -1931,8 +1955,12 @@ impl SessionRuntime {
         self.members
             .entry(conversation.id.clone())
             .or_default()
-            .upsert(member);
-        self.publish_members(&conversation);
+            .upsert(member.clone());
+        if is_self {
+            self.publish_members(&conversation);
+        } else {
+            self.publish_member_delta(&conversation, vec![member], Vec::new());
+        }
 
         let content = account
             .as_deref()
@@ -1981,7 +2009,11 @@ impl SessionRuntime {
         if let Some(list) = self.members.get_mut(&conversation.id) {
             list.remove(&nick_key);
         }
-        self.publish_members(&conversation);
+        if is_self {
+            self.publish_members(&conversation);
+        } else {
+            self.publish_member_delta(&conversation, Vec::new(), vec![nick_key.clone()]);
+        }
 
         let chat_message = self.build_message(
             Some(conversation.id),
@@ -2037,7 +2069,7 @@ impl SessionRuntime {
             if is_self {
                 self.ensure_channel(ctx, &conversation.name, false);
             }
-            self.publish_members(&conversation);
+            self.publish_member_delta(&conversation, Vec::new(), vec![nick_key.clone()]);
             let chat_message = self.build_message(
                 Some(conversation_id),
                 Some(&sender),
@@ -2089,14 +2121,24 @@ impl SessionRuntime {
             let Some(conversation) = self.conversations.get(&conversation_id).cloned() else {
                 continue;
             };
+            let mut renamed = None;
             if let Some(list) = self.members.get_mut(&conversation_id) {
                 if let Some(mut member) = list.remove(&old_key) {
                     member.nick = new_nick.to_string();
                     member.nick_key = new_key.clone();
-                    list.upsert(member);
+                    list.upsert(member.clone());
+                    renamed = Some(member);
                 }
             }
-            self.publish_members(&conversation);
+            if let Some(member) = renamed {
+                // Same key on a case-only rename: the upsert replaces it.
+                let removed = if old_key == new_key {
+                    Vec::new()
+                } else {
+                    vec![old_key.clone()]
+                };
+                self.publish_member_delta(&conversation, vec![member], removed);
+            }
             let chat_message = self.build_message(
                 Some(conversation_id),
                 Some(&sender),
@@ -2148,7 +2190,7 @@ impl SessionRuntime {
         let mut descriptions = Vec::new();
         let changed = {
             let list = self.members.entry(conversation.id.clone()).or_default();
-            let mut changed = false;
+            let mut changed: Vec<Member> = Vec::new();
             for mode in modes {
                 let (inner, argument, adding) = match mode {
                     Mode::Plus(inner, argument) => (inner, argument.as_deref(), true),
@@ -2159,11 +2201,12 @@ impl SessionRuntime {
                 let mode_char = flag.chars().next().unwrap_or('?');
                 if ctx.isupport.prefix_for_mode(mode_char).is_some() {
                     if let Some(nick) = argument {
-                        if list
-                            .apply_mode(&ctx.isupport, nick, mode_char, adding)
-                            .is_some()
+                        if let Some(member) =
+                            list.apply_mode(&ctx.isupport, nick, mode_char, adding)
                         {
-                            changed = true;
+                            let member = member.clone();
+                            changed.retain(|existing| existing.nick_key != member.nick_key);
+                            changed.push(member);
                         }
                     }
                 }
@@ -2179,8 +2222,8 @@ impl SessionRuntime {
             changed
         };
 
-        if changed {
-            self.publish_members(&conversation);
+        if !changed.is_empty() {
+            self.publish_member_delta(&conversation, changed, Vec::new());
         }
         let chat_message = self.build_message(
             Some(conversation.id),
@@ -2254,8 +2297,10 @@ impl SessionRuntime {
             self.ensure_channel(ctx, channel, false);
             self.members
                 .insert(conversation.id.clone(), MemberList::default());
+            self.publish_members(&conversation);
+        } else {
+            self.publish_member_delta(&conversation, Vec::new(), vec![target_key.clone()]);
         }
-        self.publish_members(&conversation);
         let content = reason
             .map(|reason| format!("{target} ({reason})"))
             .unwrap_or_else(|| target.to_string());
@@ -2308,14 +2353,20 @@ impl SessionRuntime {
             .map(|conversation| conversation.id.clone())
             .collect::<Vec<_>>();
         for conversation_id in conversation_ids {
+            let mut updated = None;
             if let Some(list) = self.members.get_mut(&conversation_id) {
                 if let Some(mut member) = list.get(&nick_key).cloned() {
-                    member.away = Some(away);
-                    list.upsert(member);
+                    if member.away != Some(away) {
+                        member.away = Some(away);
+                        list.upsert(member.clone());
+                        updated = Some(member);
+                    }
                 }
             }
-            if let Some(conversation) = self.conversations.get(&conversation_id).cloned() {
-                self.publish_members(&conversation);
+            if let (Some(member), Some(conversation)) =
+                (updated, self.conversations.get(&conversation_id).cloned())
+            {
+                self.publish_member_delta(&conversation, vec![member], Vec::new());
             }
         }
     }
@@ -2332,6 +2383,22 @@ impl SessionRuntime {
         } else if let Some(reference) = reference.strip_prefix('-') {
             ctx.batches.end(reference);
         }
+    }
+
+    fn publish_server_info(&self, raw: &str, message: &IrcMessage, code: u16, args: &[String]) {
+        let tags = TagMap::from_message(message);
+        let chat_message = self.build_message(
+            None,
+            None,
+            MessageKind::Server,
+            server_info_text(code, args),
+            Some(raw.to_string()),
+            tags.time_ms().unwrap_or_else(now_ms),
+            tags.msgid().map(str::to_string),
+            false,
+            false,
+        );
+        self.publish_message(chat_message);
     }
 
     fn publish_server_error(&self, raw: &str, message: &IrcMessage, code: u16, args: &[String]) {
@@ -2514,6 +2581,31 @@ impl SessionRuntime {
         self.pending_members.set(conversation.id.clone(), members);
     }
 
+    /// Sends only what changed to the UI; persistence still gets the full
+    /// (coalesced) snapshot.
+    fn publish_member_delta(
+        &self,
+        conversation: &Conversation,
+        upserted: Vec<Member>,
+        removed: Vec<String>,
+    ) {
+        if conversation.kind != ConversationKind::Channel
+            || (upserted.is_empty() && removed.is_empty())
+        {
+            return;
+        }
+        let Some(list) = self.members.get(&conversation.id) else {
+            return;
+        };
+        self.events.emit(AppEvent::MembersDelta {
+            conversation_id: conversation.id.clone(),
+            upserted,
+            removed,
+        });
+        self.pending_members
+            .set(conversation.id.clone(), list.sorted());
+    }
+
     fn clear_all_members(&mut self) {
         let channels = self
             .conversations
@@ -2569,11 +2661,11 @@ impl SessionRuntime {
                 if let Some(mut member) = list.get(&nick_key).cloned() {
                     if member.account != account {
                         member.account = account.clone();
-                        list.upsert(member);
+                        list.upsert(member.clone());
                         if let Some(conversation) =
                             self.conversations.get(&conversation_id).cloned()
                         {
-                            self.publish_members(&conversation);
+                            self.publish_member_delta(&conversation, vec![member], Vec::new());
                         }
                     }
                 }
@@ -2655,7 +2747,8 @@ impl SessionRuntime {
         if !peer_is_service {
             return;
         }
-        if let Some(redacted) = crate::translation::filters::redact_service_command(&message.content)
+        if let Some(redacted) =
+            crate::translation::filters::redact_service_command(&message.content)
         {
             message.content = redacted;
             message.raw_line = None;
@@ -2664,7 +2757,10 @@ impl SessionRuntime {
 
     fn publish_message(&self, mut message: ChatMessage) {
         self.redact_service_secrets(&mut message);
-        self.persist(PersistJob::Message(message.clone()));
+        self.persist(PersistJob::Message {
+            message: message.clone(),
+            announce: true,
+        });
         self.events.emit(AppEvent::MessageCreated { message });
     }
 
@@ -2745,13 +2841,17 @@ async fn persistence_worker(
                             ),
                         }
                     }
-                    PersistJob::Message(message) => {
-                        if let Err(error) = persistence.insert_message(&message).await {
-                            tracing::debug!(
+                    PersistJob::Message { message, announce } => {
+                        match persistence.insert_message(&message).await {
+                            Ok(()) if announce => {
+                                events.emit(AppEvent::MessagePersisted { message });
+                            }
+                            Ok(()) => {}
+                            Err(error) => tracing::debug!(
                                 %error,
                                 message_id = %message.id,
                                 "failed to persist IRC message"
-                            );
+                            ),
                         }
                     }
                     PersistJob::Flush(reply) => {
@@ -2828,9 +2928,9 @@ async fn load_secrets(
     };
 
     Ok(Secrets {
-        server_password,
-        nick_password,
-        sasl_password,
+        server_password: server_password.map(Zeroizing::new),
+        nick_password: nick_password.map(Zeroizing::new),
+        sasl_password: sasl_password.map(Zeroizing::new),
     })
 }
 
@@ -2916,6 +3016,44 @@ fn reply_not_connected(command: SessionCommand) {
     }
 }
 
+/// Display text of a CTCP reply (NOTICE): the command plus its arguments,
+/// so VERSION/PING/TIME answers are visible. PING replies also show the
+/// round-trip time when the argument is our millisecond timestamp.
+fn ctcp_reply_text(ctcp: crate::irc::parser::CtcpMessage<'_>) -> String {
+    let Some(arguments) = ctcp
+        .arguments
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return ctcp.command.to_string();
+    };
+    if ctcp.command.eq_ignore_ascii_case("PING") {
+        if let Ok(sent) = arguments.parse::<i64>() {
+            let elapsed = now_ms() - sent;
+            if (0..600_000).contains(&elapsed) {
+                return format!("{} {arguments} ({elapsed} ms)", ctcp.command);
+            }
+        }
+    }
+    format!("{} {arguments}", ctcp.command)
+}
+
+/// Server-buffer text for an informational numeric: the arguments without
+/// our own nick (always first), or the bare code when nothing is left.
+fn server_info_text(code: u16, args: &[String]) -> String {
+    let text = args
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.trim().is_empty() {
+        format!("{code:03}")
+    } else {
+        text
+    }
+}
+
 fn strip_status_prefix<'a>(isupport: &Isupport, target: &'a str) -> &'a str {
     let stripped = target.trim_start_matches(|character| isupport.statusmsg.contains(character));
     if isupport.is_channel(stripped) {
@@ -2957,14 +3095,20 @@ mod tests {
 
     #[test]
     fn fallback_nick_keeps_long_nicks_within_their_length() {
-        assert_eq!(fallback_nick("averylongnick", 0).as_deref(), Some("averylongnic_"));
-        assert_eq!(fallback_nick("averylongnick", 7).as_deref(), Some("averylongnic7"));
+        assert_eq!(
+            fallback_nick("averylongnick", 0).as_deref(),
+            Some("averylongnic_")
+        );
+        assert_eq!(
+            fallback_nick("averylongnick", 7).as_deref(),
+            Some("averylongnic7")
+        );
         assert_eq!(fallback_nick("ninechars", 15).as_deref(), Some("ninecha15"));
     }
 
     #[test]
     fn rate_limiter_allows_burst_then_one_line_every_two_seconds() {
-        let mut rate = RateLimiter::new();
+        let mut rate = RateLimiter::new(Duration::from_secs(2));
         let start = rate.last;
         for _ in 0..5 {
             assert!(rate.try_take(start));
@@ -2973,6 +3117,21 @@ mod tests {
         assert_eq!(rate.next_available(start), start + Duration::from_secs(2));
         assert!(!rate.try_take(start + Duration::from_millis(1500)));
         assert!(rate.try_take(start + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn rate_limiter_follows_the_configured_interval() {
+        let mut rate = RateLimiter::new(Duration::from_millis(500));
+        let start = rate.last;
+        for _ in 0..5 {
+            assert!(rate.try_take(start));
+        }
+        assert!(!rate.try_take(start));
+        assert_eq!(
+            rate.next_available(start),
+            start + Duration::from_millis(500)
+        );
+        assert!(rate.try_take(start + Duration::from_millis(500)));
     }
 
     #[test]
@@ -2987,6 +3146,25 @@ mod tests {
         assert!(!limiter.allow("dave", start), "global limit");
         let later = start + CTCP_WINDOW;
         assert!(limiter.allow("alice", later), "window slides");
+    }
+
+    #[test]
+    fn ctcp_reply_text_keeps_arguments() {
+        let version = crate::irc::parser::parse_ctcp("\u{1}VERSION HexChat 2.16\u{1}").unwrap();
+        assert_eq!(ctcp_reply_text(version), "VERSION HexChat 2.16");
+        let bare = crate::irc::parser::parse_ctcp("\u{1}FINGER\u{1}").unwrap();
+        assert_eq!(ctcp_reply_text(bare), "FINGER");
+        let sent = (now_ms() - 42).to_string();
+        let line = format!("\u{1}PING {sent}\u{1}");
+        let ping = crate::irc::parser::parse_ctcp(&line).unwrap();
+        assert!(ctcp_reply_text(ping).starts_with(&format!("PING {sent} (")));
+    }
+
+    #[test]
+    fn server_info_text_drops_our_nick() {
+        let args = ["tester", "- Welcome to MockNet -"].map(str::to_string);
+        assert_eq!(server_info_text(372, &args), "- Welcome to MockNet -");
+        assert_eq!(server_info_text(5, &["tester".to_string()]), "005");
     }
 
     #[test]
