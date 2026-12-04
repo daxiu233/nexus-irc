@@ -391,7 +391,9 @@ export function Composer({ conversation }: ComposerProps) {
         applyCommand(commandIndex);
         return;
       }
-      if (previewOpen) {
+      // Plain Enter sends the translation only when "Enter sends" is on;
+      // otherwise ⌘/Ctrl+Enter (handled below) is the only send chord.
+      if (previewOpen && sendOnEnter) {
         event.preventDefault();
         void sendTranslated();
         return;
@@ -582,7 +584,7 @@ export function Composer({ conversation }: ComposerProps) {
               重新翻译
             </button>
             <span className="ml-auto text-[10.5px] text-[var(--text-quaternary)]">
-              Enter 发送译文 · Shift+Enter 换行
+              {sendOnEnter ? "Enter" : "⌘Enter"} 发送译文 · Shift+Enter 换行
             </span>
             <button
               type="button"

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/services/api";
+import { useAppStore } from "@/stores/app-store";
 import { Composer } from "@/components/chat/composer";
 import { useChatStore } from "@/stores/chat-store";
 import { useComposerStore } from "@/stores/composer-store";
@@ -126,5 +127,32 @@ describe("Composer translation preview", () => {
 
     const translated = screen.getByLabelText("可编辑的译文") as HTMLTextAreaElement;
     expect(translated.value).toBe("second");
+  });
+
+  it("honours the Enter-to-send setting while the preview is open", async () => {
+    const translate = vi.mocked(api.translateDraft);
+    translate.mockReset();
+    translate.mockResolvedValue(result("hello") as never);
+    useAppStore.setState({ sendOnEnter: false });
+    try {
+      render(<Composer conversation={conversation} />);
+      const input = textbox();
+      fireEvent.change(input, { target: { value: "你好" } });
+      await act(async () => {
+        fireEvent.keyDown(input, { key: "Enter", keyCode: 13, metaKey: true });
+      });
+      expect(screen.getByLabelText("可编辑的译文")).toBeInTheDocument();
+
+      fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+      fireEvent.keyDown(screen.getByLabelText("可编辑的译文"), { key: "Enter", keyCode: 13 });
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.keyDown(input, { key: "Enter", keyCode: 13, metaKey: true });
+      });
+      expect(sendMessage).toHaveBeenCalledWith("hello");
+    } finally {
+      useAppStore.setState({ sendOnEnter: true });
+    }
   });
 });
