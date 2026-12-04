@@ -162,6 +162,20 @@ function persistLayout(layout: Partial<PersistedLayout>): void {
   }
 }
 
+let layoutPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Persist layout once resizing settles instead of writing localStorage on
+ * every pointer move during a drag.
+ */
+function persistLayoutSoon(read: () => Partial<PersistedLayout>): void {
+  if (layoutPersistTimer !== null) clearTimeout(layoutPersistTimer);
+  layoutPersistTimer = setTimeout(() => {
+    layoutPersistTimer = null;
+    persistLayout(read());
+  }, 250);
+}
+
 function syncPreference(key: string, value: unknown): void {
   void setPreference(key as never, value).catch((error: unknown) => {
     console.warn(`Could not sync preference "${key}"`, error);
@@ -227,23 +241,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setChannelWidth: (channelWidth) => {
     const width = Math.round(channelWidth);
     set({ channelWidth: width });
-    persistLayout({
-      channelWidth: width,
+    persistLayoutSoon(() => ({
+      channelWidth: get().channelWidth,
       memberWidth: get().memberWidth,
       memberPanelVisible: get().memberPanelVisible,
       channelSidebarVisible: get().channelSidebarVisible,
-    });
+    }));
   },
 
   setMemberWidth: (memberWidth) => {
     const width = Math.round(memberWidth);
     set({ memberWidth: width });
-    persistLayout({
+    persistLayoutSoon(() => ({
       channelWidth: get().channelWidth,
-      memberWidth: width,
+      memberWidth: get().memberWidth,
       memberPanelVisible: get().memberPanelVisible,
       channelSidebarVisible: get().channelSidebarVisible,
-    });
+    }));
   },
 
   setMemberPanelVisible: (memberPanelVisible) => {
