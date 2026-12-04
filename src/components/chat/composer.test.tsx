@@ -36,7 +36,7 @@ const sendMessage = vi.fn().mockResolvedValue(true);
 beforeEach(() => {
   sendMessage.mockClear();
   useChatStore.setState({ sendMessage, conversations: [conversation], providers: [] });
-  useComposerStore.setState({ drafts: {}, history: { c1: ["previous message"] } });
+  useComposerStore.setState({ drafts: {}, aliases: {}, history: { c1: ["previous message"] } });
 });
 
 function textbox() {
@@ -69,6 +69,21 @@ describe("Composer IME handling", () => {
 
     fireEvent.keyDown(input, { key: "ArrowUp", keyCode: 38 });
     expect(input.value).toBe("previous message");
+  });
+
+  it("follows a draft carried over from a temporary DM", () => {
+    const local = { ...conversation, id: "local-dm:s1:bob", kind: "dm" as const, name: "bob" };
+    const real = { ...local, id: "dm-bob" };
+    const { rerender } = render(<Composer key={local.id} conversation={local} />);
+    const input = () => screen.getByLabelText("发送消息到 bob") as HTMLTextAreaElement;
+    fireEvent.change(input(), { target: { value: "unsent words" } });
+
+    act(() => useComposerStore.getState().moveConversation(local.id, real.id));
+    rerender(<Composer key={real.id} conversation={real} />);
+    expect(input().value).toBe("unsent words");
+
+    act(() => useComposerStore.getState().setDraft(local.id, ""));
+    expect(input().value).toBe("");
   });
 
   it("keeps the draft per conversation across remounts", () => {

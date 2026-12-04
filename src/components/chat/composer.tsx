@@ -124,9 +124,23 @@ export function Composer({ conversation }: ComposerProps) {
   }, [resizeTextarea, text]);
 
   // Persist the draft per conversation so switching channels never loses it.
+  const storedDraft = useComposerStore((state) => state.drafts[conversation.id] ?? "");
+  const syncedDraftRef = useRef(text);
   useEffect(() => {
+    syncedDraftRef.current = text;
     setDraft(conversation.id, text);
   }, [conversation.id, setDraft, text]);
+
+  // Follow drafts changed outside this composer, e.g. a send that started in
+  // a temporary DM clearing the draft after the real DM replaced it.
+  useEffect(() => {
+    if (storedDraft === syncedDraftRef.current) return;
+    // This conversation was replaced (its draft moved to the real DM); this
+    // composer is about to unmount, so do not mirror the now-empty slot.
+    if (useComposerStore.getState().aliases[conversation.id]) return;
+    syncedDraftRef.current = storedDraft;
+    setText(storedDraft);
+  }, [conversation.id, storedDraft]);
 
   useEffect(() => {
     if (pendingCaretRef.current === null) return;

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
+import { useComposerStore } from "@/stores/composer-store";
 import { mergeMessageSegments } from "@/lib/message-segments";
 import { parseSlashCommand } from "@/lib/commands";
 import { ircLower, isMentioned } from "@/lib/irc";
@@ -980,6 +981,23 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   upsertConversation: (conversation) => {
+    const previous = get();
+    if (
+      conversation.kind === "dm" &&
+      !previous.conversations.some((entry) => entry.id === conversation.id)
+    ) {
+      const placeholder = previous.conversations.find(
+        (entry) =>
+          entry.id.startsWith(LOCAL_DM_PREFIX) &&
+          entry.serverId === conversation.serverId &&
+          entry.nameKey === ircLower(conversation.nameKey || conversation.name),
+      );
+      // Carry the half-written draft and ↑ history over to the real DM
+      // before the composer remounts under the new id.
+      if (placeholder) {
+        useComposerStore.getState().moveConversation(placeholder.id, conversation.id);
+      }
+    }
     set((state) => {
       const exists = state.conversations.some((entry) => entry.id === conversation.id);
       const placeholder =

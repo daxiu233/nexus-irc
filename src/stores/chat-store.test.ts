@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_DM_PREFIX, useChatStore } from "@/stores/chat-store";
+import { useComposerStore } from "@/stores/composer-store";
 import type { Conversation, Message } from "@/types/ipc";
 
 function makeConversation(id: string, sortOrder: number): Conversation {
@@ -134,6 +135,31 @@ describe("chat store direct messages", () => {
     expect(after.conversations.filter((entry) => entry.kind === "dm").map((entry) => entry.id))
       .toEqual(["real-dm"]);
     expect(after.activeConversationId).toBe("real-dm");
+  });
+
+  it("carries the draft and send history over to the real DM", async () => {
+    useComposerStore.setState({ drafts: {}, history: {}, aliases: {} });
+    useChatStore.setState({ conversations: [makeConversation("active", 0)] });
+    await useChatStore.getState().openDirectMessage("carol");
+    const localId = useChatStore.getState().activeConversationId!;
+    useComposerStore.getState().pushHistory(localId, "hi carol");
+    useComposerStore.getState().setDraft(localId, "are you around?");
+
+    useChatStore.getState().upsertConversation({
+      ...makeConversation("real-carol", 5),
+      kind: "dm",
+      name: "carol",
+      nameKey: "carol",
+    });
+    const composer = useComposerStore.getState();
+    expect(composer.drafts["real-carol"]).toBe("are you around?");
+    expect(composer.drafts[localId]).toBeUndefined();
+    expect(composer.history["real-carol"]).toEqual(["hi carol"]);
+
+    // A send that started in the temporary DM and finishes after the swap
+    // clears the draft of the conversation that replaced it.
+    useComposerStore.getState().setDraft(localId, "");
+    expect(useComposerStore.getState().drafts["real-carol"]).toBeUndefined();
   });
 });
 
