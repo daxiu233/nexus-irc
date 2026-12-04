@@ -153,3 +153,65 @@ describe("chat store focus read", () => {
     hasFocus.mockRestore();
   });
 });
+
+describe("chat store persisted read state and favorites", () => {
+  it("marks a conversation read without switching to it and persists the marker", async () => {
+    vi.useFakeTimers();
+    const api = await import("@/services/api");
+    const markRead = vi.spyOn(api, "markRead").mockResolvedValue();
+    useChatStore.setState({
+      conversations: [
+        makeConversation("active", 0),
+        { ...makeConversation("other", 1), unreadCount: 3, mentionCount: 1 },
+      ],
+      unreadAnchorByConversation: { other: { messageId: "m1", timestamp: 1 } },
+    });
+
+    useChatStore.getState().markConversationRead("other");
+
+    const state = useChatStore.getState();
+    expect(state.activeConversationId).toBe("active");
+    const other = state.conversations.find((entry) => entry.id === "other");
+    expect(other?.unreadCount).toBe(0);
+    expect(other?.mentionCount).toBe(0);
+    expect(state.unreadAnchorByConversation.other).toBeUndefined();
+
+    expect(markRead).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    expect(markRead).toHaveBeenCalledWith("other");
+
+    markRead.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("toggles a favorite optimistically and rolls back when saving fails", async () => {
+    const api = await import("@/services/api");
+    let reject: (error: unknown) => void = () => {};
+    const setFavorite = vi
+      .spyOn(api, "setFavorite")
+      .mockReturnValue(new Promise<void>((_, fail) => (reject = fail)));
+    useChatStore.setState({ conversations: [makeConversation("active", 0)] });
+
+    useChatStore.getState().toggleFavorite("active");
+    expect(useChatStore.getState().conversations[0].isFavorite).toBe(true);
+    expect(setFavorite).toHaveBeenCalledWith("active", true);
+
+    reject(new Error("disk full"));
+    await vi.waitFor(() =>
+      expect(useChatStore.getState().conversations[0].isFavorite).toBe(false),
+    );
+    setFavorite.mockRestore();
+  });
+
+  it("keeps live unread counts when the backend re-sends a conversation", () => {
+    useChatStore.setState({
+      conversations: [{ ...makeConversation("other", 0), unreadCount: 4 }],
+    });
+    useChatStore
+      .getState()
+      .upsertConversation({ ...makeConversation("other", 0), topic: "new topic" });
+    const other = useChatStore.getState().conversations[0];
+    expect(other.topic).toBe("new topic");
+    expect(other.unreadCount).toBe(4);
+  });
+});

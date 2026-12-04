@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +32,21 @@ LEFT JOIN translations t ON t.id = (
     LIMIT 1
 )
 "#;
+
+/// Messages that count as unread: incoming chat lines received after the
+/// conversation's read marker. Expects `m` (messages) and `c` (conversations).
+const UNREAD_MESSAGE_FILTER: &str = "m.is_own = 0 AND m.is_deleted = 0 \
+     AND m.kind IN ('privmsg', 'notice', 'action') \
+     AND m.received_at > coalesce(c.last_read_at, 0)";
+
+/// `unread_count` column for a query over `conversations c`.
+const UNREAD_COUNT_COLUMN: &str = "(SELECT count(*) FROM messages m \
+     WHERE m.conversation_id = c.id AND m.is_own = 0 AND m.is_deleted = 0 \
+     AND m.kind IN ('privmsg', 'notice', 'action') \
+     AND m.received_at > coalesce(c.last_read_at, 0)) AS unread_count";
+
+/// Upper bound on unread rows scanned for mentions when listing conversations.
+const MENTION_SCAN_LIMIT: u32 = 5_000;
 
 const MESSAGE_COLUMNS: &str = r#"
 m.id,
@@ -471,36 +487,129 @@ impl Storage {
     }
 
     pub async fn list_conversations(&self) -> AppResult<Vec<Conversation>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT
-                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
-                sort_order, translation_enabled, target_lang, display_mode, provider_id,
-                context_enabled
-            FROM conversations
-            ORDER BY server_id, is_favorite DESC, sort_order, name_key
-            "#,
-        )
+                c.id, c.server_id, c.kind, c.name, c.name_key, c.topic, c.is_joined,
+                c.is_favorite, c.sort_order, c.translation_enabled, c.target_lang,
+                c.display_mode, c.provider_id, c.context_enabled, {UNREAD_COUNT_COLUMN}
+            FROM conversations c
+            ORDER BY c.server_id, c.is_favorite DESC, c.sort_order, c.name_key
+            "#
+        )))
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(row_to_conversation).collect()
+        let mut conversations = rows
+            .iter()
+            .map(row_to_conversation)
+            .collect::<AppResult<Vec<_>>>()?;
+        self.fill_mention_counts(&mut conversations).await?;
+        Ok(conversations)
     }
 
-    pub async fn get_conversation(&self, id: &str) -> AppResult<Option<Conversation>> {
-        let row = sqlx::query(
+    /// Counts unread messages that mention the user's nick on that network,
+    /// using the same whole-word rule as the frontend (`isMentioned`).
+    async fn fill_mention_counts(&self, conversations: &mut [Conversation]) -> AppResult<()> {
+        let ids: Vec<&str> = conversations
+            .iter()
+            .filter(|conversation| conversation.unread_count > 0)
+            .map(|conversation| conversation.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let sql = format!(
+            "SELECT m.conversation_id, m.content, s.nick
+             FROM messages m
+             JOIN conversations c ON c.id = m.conversation_id
+             JOIN servers s ON s.id = c.server_id
+             WHERE m.conversation_id IN ({placeholders}) AND {UNREAD_MESSAGE_FILTER}
+             ORDER BY m.received_at DESC
+             LIMIT {MENTION_SCAN_LIMIT}"
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in &ids {
+            query = query.bind(*id);
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        for row in &rows {
+            let content: String = row.try_get("content")?;
+            let nick: String = row.try_get("nick")?;
+            if is_mentioned(&content, &nick) {
+                let conversation_id: String = row.try_get("conversation_id")?;
+                *counts.entry(conversation_id).or_default() += 1;
+            }
+        }
+        for conversation in conversations.iter_mut() {
+            conversation.mention_count = counts.get(&conversation.id).copied().unwrap_or(0);
+        }
+        Ok(())
+    }
+
+    /// Marks a conversation read up to `read_at` (ms; now when omitted). The
+    /// read marker only moves forward.
+    pub async fn mark_conversation_read(&self, id: &str, read_at: Option<i64>) -> AppResult<()> {
+        let read_at = read_at.unwrap_or_else(now_ms);
+        let result = sqlx::query(
             r#"
-            SELECT
-                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
-                sort_order, translation_enabled, target_lang, display_mode, provider_id,
-                context_enabled
-            FROM conversations
+            UPDATE conversations
+            SET last_read_at = max(coalesce(last_read_at, 0), ?)
             WHERE id = ?
             "#,
         )
+        .bind(read_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("conversation not found"));
+        }
+        Ok(())
+    }
+
+    pub async fn set_conversation_favorite(
+        &self,
+        id: &str,
+        favorite: bool,
+    ) -> AppResult<Conversation> {
+        let result =
+            sqlx::query("UPDATE conversations SET is_favorite = ?, updated_at = ? WHERE id = ?")
+                .bind(i64::from(favorite))
+                .bind(now_ms())
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("conversation not found"));
+        }
+        self.get_conversation(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("conversation not found"))
+    }
+
+    pub async fn get_conversation(&self, id: &str) -> AppResult<Option<Conversation>> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            SELECT
+                c.id, c.server_id, c.kind, c.name, c.name_key, c.topic, c.is_joined,
+                c.is_favorite, c.sort_order, c.translation_enabled, c.target_lang,
+                c.display_mode, c.provider_id, c.context_enabled, {UNREAD_COUNT_COLUMN}
+            FROM conversations c
+            WHERE c.id = ?
+            "#
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(row_to_conversation).transpose()
+        let Some(conversation) = row.as_ref().map(row_to_conversation).transpose()? else {
+            return Ok(None);
+        };
+        let mut conversations = [conversation];
+        self.fill_mention_counts(&mut conversations).await?;
+        let [conversation] = conversations;
+        Ok(Some(conversation))
     }
 
     pub async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation> {
@@ -1559,6 +1668,41 @@ fn row_to_proxy_record(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyRecord> 
     })
 }
 
+/// RFC 1459 case folding for one character.
+fn irc_fold(ch: char) -> char {
+    match ch {
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        '~' => '^',
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn is_nick_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || "_-[]\\`^{}|".contains(ch)
+}
+
+/// Whether `content` mentions `nick` as a whole word (mirrors `isMentioned`
+/// in src/lib/irc.ts): the match may not touch another nickname character.
+pub(crate) fn is_mentioned(content: &str, nick: &str) -> bool {
+    if nick.is_empty() || content.is_empty() {
+        return false;
+    }
+    let haystack: Vec<char> = content.chars().map(irc_fold).collect();
+    let needle: Vec<char> = nick.chars().map(irc_fold).collect();
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    (0..=haystack.len() - needle.len()).any(|start| {
+        haystack[start..start + needle.len()] == needle[..]
+            && (start == 0 || !is_nick_char(haystack[start - 1]))
+            && haystack
+                .get(start + needle.len())
+                .is_none_or(|&next| !is_nick_char(next))
+    })
+}
+
 fn row_to_proxy(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyConfig> {
     row_to_proxy_record(row).map(|record| record.config)
 }
@@ -1576,7 +1720,12 @@ fn row_to_conversation(row: &sqlx::sqlite::SqliteRow) -> AppResult<Conversation>
         is_joined: row.try_get::<i64, _>("is_joined")? != 0,
         is_favorite: row.try_get::<i64, _>("is_favorite")? != 0,
         sort_order: row.try_get("sort_order")?,
-        unread_count: 0,
+        unread_count: row
+            .try_get::<Option<i64>, _>("unread_count")
+            .ok()
+            .flatten()
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap_or(0),
         mention_count: 0,
         translation_enabled: row.try_get::<i64, _>("translation_enabled")? != 0,
         target_lang: row.try_get("target_lang")?,
@@ -2389,6 +2538,110 @@ mod tests {
             .expect("older page");
         assert_eq!(older.messages.len(), 1);
         assert_eq!(older.messages[0].id, "motd-1");
+    }
+
+    #[tokio::test]
+    async fn unread_and_mention_counts_follow_the_persisted_read_marker() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        storage
+            .save_conversation(&sample_conversation("server-1", None))
+            .await
+            .expect("conversation");
+        for (id, timestamp, content, own) in [
+            ("m1", 100, "hello", false),
+            ("m2", 200, "tester: ping", false),
+            ("m3", 300, "kebabtester is not a mention", false),
+            ("m4", 400, "my own line", true),
+        ] {
+            let mut message = sample_message(id, timestamp, content);
+            message.is_own = own;
+            message.server_msgid = None;
+            storage.insert_message(&message).await.expect("message");
+        }
+
+        let conversation = storage
+            .get_conversation("conversation-1")
+            .await
+            .expect("get")
+            .expect("exists");
+        assert_eq!(conversation.unread_count, 3, "own lines never count");
+        assert_eq!(conversation.mention_count, 1);
+
+        storage
+            .mark_conversation_read("conversation-1", Some(200))
+            .await
+            .expect("mark read");
+        let listed = storage.list_conversations().await.expect("list");
+        assert_eq!(listed[0].unread_count, 1);
+        assert_eq!(listed[0].mention_count, 0);
+
+        // The marker never moves backwards.
+        storage
+            .mark_conversation_read("conversation-1", Some(50))
+            .await
+            .expect("stale mark");
+        let listed = storage.list_conversations().await.expect("list");
+        assert_eq!(listed[0].unread_count, 1);
+
+        storage
+            .mark_conversation_read("conversation-1", None)
+            .await
+            .expect("mark all read");
+        let listed = storage.list_conversations().await.expect("list");
+        assert_eq!(listed[0].unread_count, 0);
+
+        let missing = storage.mark_conversation_read("nope", None).await;
+        assert!(missing.is_err());
+    }
+
+    #[tokio::test]
+    async fn favorite_is_persisted_and_survives_protocol_upserts() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        let conversation = sample_conversation("server-1", None);
+        storage
+            .save_conversation(&conversation)
+            .await
+            .expect("conversation");
+
+        let updated = storage
+            .set_conversation_favorite("conversation-1", true)
+            .await
+            .expect("favorite");
+        assert!(updated.is_favorite);
+        assert!(
+            storage
+                .set_conversation_favorite("missing", true)
+                .await
+                .is_err()
+        );
+
+        // A session save of its stale in-memory copy keeps the favorite.
+        storage
+            .save_conversation_protocol_fields(&conversation)
+            .await
+            .expect("protocol save");
+        let listed = storage.list_conversations().await.expect("list");
+        assert!(listed[0].is_favorite);
+    }
+
+    #[test]
+    fn mention_matching_uses_whole_nick_words_and_irc_case_folding() {
+        assert!(is_mentioned("thanks bob.", "bob"));
+        assert!(is_mentioned("BOB: hi", "bob"));
+        assert!(is_mentioned("bob's turn", "bob"));
+        assert!(!is_mentioned("kebob", "bob"));
+        assert!(!is_mentioned("bobby", "bob"));
+        assert!(is_mentioned("hi {away}", "[Away]"));
+        assert!(!is_mentioned("", "bob"));
+        assert!(!is_mentioned("bob", ""));
     }
 
     #[tokio::test]

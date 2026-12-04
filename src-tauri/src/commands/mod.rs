@@ -489,6 +489,32 @@ pub async fn set_conversation_translation(
         .await
 }
 
+/// Persists the read marker so unread counts survive a restart. `read_at` is
+/// the timestamp (ms) of the newest message seen; defaults to now.
+#[tauri::command]
+pub async fn mark_read(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    read_at: Option<i64>,
+) -> AppResult<()> {
+    state
+        .storage
+        .mark_conversation_read(&conversation_id, read_at)
+        .await
+}
+
+#[tauri::command]
+pub async fn set_favorite(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    favorite: bool,
+) -> AppResult<Conversation> {
+    state
+        .storage
+        .set_conversation_favorite(&conversation_id, favorite)
+        .await
+}
+
 #[tauri::command]
 pub async fn list_conversations(state: State<'_, AppState>) -> AppResult<Vec<Conversation>> {
     state.storage.list_conversations().await

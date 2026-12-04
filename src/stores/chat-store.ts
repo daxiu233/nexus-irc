@@ -95,10 +95,32 @@ interface ChatState {
   markServerRead: (serverId: string) => void;
   /** Clear unread state of the active conversation (e.g. when the window regains focus). */
   markActiveConversationRead: () => void;
+  /** Clear a conversation's unread state without opening it ("mark as read"). */
+  markConversationRead: (conversationId: string) => void;
 }
 
 /** Id prefix for DMs opened locally before the backend knows about them. */
 export const LOCAL_DM_PREFIX = "local-dm:";
+
+/** Delay before a read marker is written, so a burst of messages is one write. */
+export const READ_MARKER_DEBOUNCE_MS = 500;
+const pendingReadMarkers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Persists "read up to now" for a conversation (debounced, fire-and-forget). */
+function persistReadMarker(conversationId: string): void {
+  if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
+  const pending = pendingReadMarkers.get(conversationId);
+  if (pending) clearTimeout(pending);
+  pendingReadMarkers.set(
+    conversationId,
+    setTimeout(() => {
+      pendingReadMarkers.delete(conversationId);
+      void api.markRead(conversationId).catch((error: unknown) => {
+        console.warn("failed to persist read marker", error);
+      });
+    }, READ_MARKER_DEBOUNCE_MS),
+  );
+}
 
 function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
@@ -290,6 +312,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     });
 
     get().markServerRead(conversation.serverId);
+    persistReadMarker(conversationId);
     await get().ensureMessages(conversationId);
   },
 
@@ -788,13 +811,24 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   toggleFavorite: (conversationId) => {
-    set((state) => ({
-      conversations: state.conversations.map((conversation) =>
-        conversation.id === conversationId
-          ? { ...conversation, isFavorite: !conversation.isFavorite }
-          : conversation,
-      ),
-    }));
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    const favorite = !conversation.isFavorite;
+    const apply = (value: boolean) =>
+      set((state) => ({
+        conversations: state.conversations.map((entry) =>
+          entry.id === conversationId ? { ...entry, isFavorite: value } : entry,
+        ),
+      }));
+    // Optimistic: flip now, roll back if the backend refuses.
+    apply(favorite);
+    if (conversationId.startsWith(LOCAL_DM_PREFIX)) return;
+    void api.setFavorite(conversationId, favorite).catch((error: unknown) => {
+      const current = get().conversations.find((entry) => entry.id === conversationId);
+      // Only undo our own change, not a newer toggle.
+      if (current?.isFavorite === favorite) apply(!favorite);
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    });
   },
 
   toggleTranslation: (conversationId) => {
@@ -967,6 +1001,16 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         unreadAnchorByConversation,
       };
     });
+    // Seen as it arrived: keep the persisted read marker current, otherwise
+    // these lines would come back as unread after a restart.
+    if (
+      !message.isHistory &&
+      get().activeConversationId === message.conversationId &&
+      typeof document !== "undefined" &&
+      document.hasFocus()
+    ) {
+      persistReadMarker(message.conversationId);
+    }
   },
 
   updateTranslation: (messageId, translation) => {
@@ -1027,7 +1071,14 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return {
         conversations: exists
           ? state.conversations.map((entry) =>
-              entry.id === conversation.id ? conversation : entry,
+              entry.id === conversation.id
+                ? {
+                    ...conversation,
+                    // Counts are tracked live here; the backend's row may lag.
+                    unreadCount: entry.unreadCount,
+                    mentionCount: entry.mentionCount,
+                  }
+                : entry,
             )
           : [...state.conversations, conversation],
       };
@@ -1201,6 +1252,26 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       };
     });
     get().markServerRead(conversation.serverId);
+    persistReadMarker(conversationId);
+  },
+
+  markConversationRead: (conversationId) => {
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation) return;
+    set((state) => {
+      const unreadAnchorByConversation = { ...state.unreadAnchorByConversation };
+      delete unreadAnchorByConversation[conversationId];
+      return {
+        unreadAnchorByConversation,
+        conversations: state.conversations.map((entry) =>
+          entry.id === conversationId
+            ? { ...entry, unreadCount: 0, mentionCount: 0 }
+            : entry,
+        ),
+      };
+    });
+    get().markServerRead(conversation.serverId);
+    persistReadMarker(conversationId);
   },
 
   markServerRead: (serverId) => {

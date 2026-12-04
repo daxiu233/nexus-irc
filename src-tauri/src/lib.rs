@@ -49,6 +49,8 @@ pub fn run() {
             commands::send_raw,
             commands::list_messages,
             commands::list_server_messages,
+            commands::mark_read,
+            commands::set_favorite,
             commands::search_messages,
             commands::list_members,
             commands::list_providers,

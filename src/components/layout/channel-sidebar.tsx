@@ -67,7 +67,7 @@ function UnreadBadge({ conversation }: { conversation: Conversation }) {
 function ChannelActions({ conversation }: { conversation: Conversation }) {
   const toggleFavorite = useChatStore((state) => state.toggleFavorite);
   const toggleTranslation = useChatStore((state) => state.toggleTranslation);
-  const selectConversation = useChatStore((state) => state.selectConversation);
+  const markConversationRead = useChatStore((state) => state.markConversationRead);
   const openSettings = useAppStore((state) => state.openSettings);
   const pushToast = useAppStore((state) => state.pushToast);
 
@@ -93,9 +93,8 @@ function ChannelActions({ conversation }: { conversation: Conversation }) {
         >
           <DropdownMenu.Item
             className="menu-item"
-            onSelect={() => {
-              void selectConversation(conversation.id);
-            }}
+            disabled={conversation.unreadCount === 0 && conversation.mentionCount === 0}
+            onSelect={() => markConversationRead(conversation.id)}
           >
             <CheckCheck className="h-3.5 w-3.5" />
             标记为已读
@@ -375,6 +374,9 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
 
   const selectRow = (conversationId: string) => {
     if (suppressSelection.current) return;
+    // Re-selecting the active conversation does not change the store, so
+    // leave the server buffer explicitly.
+    useServerBufferStore.getState().close();
     void selectConversation(conversationId);
   };
 

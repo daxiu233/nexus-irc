@@ -275,6 +275,17 @@ export async function setConversationTranslation(input: {
   await invoke("set_conversation_translation", input);
 }
 
+/** Persists the read marker so unread counts survive a restart. */
+export async function markRead(conversationId: string, readAt: number | null = null): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("mark_read", { conversationId, readAt });
+}
+
+export async function setFavorite(conversationId: string, favorite: boolean): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke<Conversation>("set_favorite", { conversationId, favorite });
+}
+
 export async function getProviderHealth(): Promise<ProviderHealth[]> {
   if (isDemoMode()) {
     return structuredClone(Object.values(demoProviderHealth));
