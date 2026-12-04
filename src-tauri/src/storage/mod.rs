@@ -2,7 +2,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     AuthMethod, Conversation, ConversationKind, DisplayMode, Member, Message, MessageKind,
     MessagePage, Preferences, ProviderCapabilities, ProviderConfig, ProviderKind, ProxyConfig,
-    SearchHit, ServerConfig, TranslationStatus, TranslationView, now_ms, validate_proxy_fields,
+    SearchHit, ServerConfig, TranslationStatus, TranslationView, default_encoding, now_ms,
+    validate_proxy_fields,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -271,7 +272,8 @@ impl Storage {
             r#"
             SELECT
                 id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
-                username, realname, auth_method, sasl_account, sasl_mechanism,
+                auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,
+                sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
                 client_cert_path, proxy_id, send_interval_ms
             FROM servers
@@ -288,7 +290,8 @@ impl Storage {
             r#"
             SELECT
                 id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
-                username, realname, auth_method, sasl_account, sasl_mechanism,
+                auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,
+                sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
                 client_cert_path, proxy_id, send_interval_ms
             FROM servers
@@ -1480,18 +1483,24 @@ where
 
     let now = now_ms();
     let alt_nicks = serde_json::to_string(&server.alt_nicks)?;
+    let auto_join_channels = serde_json::to_string(&server.auto_join_channels)?;
+    let encoding = match server.encoding.trim() {
+        "" => default_encoding(),
+        encoding => encoding.to_string(),
+    };
     let tls_mode = if server.tls { "tls" } else { "none" };
     sqlx::query(
         r#"
         INSERT INTO servers (
             id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
-            username, realname, auth_method, sasl_account, sasl_mechanism,
+            auto_join_channels_json, encoding, username, realname, auth_method,
+            sasl_account, sasl_mechanism,
             sasl_password_secret_ref, nick_password_secret_ref,
             server_password_secret_ref, client_cert_path, proxy_id, auto_connect,
             send_interval_ms, reconnect_policy_json, created_at, updated_at
         )
         VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?
         )
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
@@ -1501,6 +1510,8 @@ where
             tls_server_name = excluded.tls_server_name,
             nick = excluded.nick,
             alt_nicks_json = excluded.alt_nicks_json,
+            auto_join_channels_json = excluded.auto_join_channels_json,
+            encoding = excluded.encoding,
             username = excluded.username,
             realname = excluded.realname,
             auth_method = excluded.auth_method,
@@ -1533,6 +1544,8 @@ where
     .bind(&server.tls_server_name)
     .bind(&server.nick)
     .bind(alt_nicks)
+    .bind(auto_join_channels)
+    .bind(encoding)
     .bind(&server.username)
     .bind(&server.realname)
     .bind(auth_method_str(server.auth_method))
@@ -1618,6 +1631,8 @@ where
 fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
     let alt_nicks_json: String = row.try_get("alt_nicks_json")?;
     let alt_nicks: Vec<String> = serde_json::from_str(&alt_nicks_json)?;
+    let auto_join_channels_json: String = row.try_get("auto_join_channels_json")?;
+    let auto_join_channels: Vec<String> = serde_json::from_str(&auto_join_channels_json)?;
     let tls_mode: String = row.try_get("tls_mode")?;
     let auth_method: String = row.try_get("auth_method")?;
     let nick_password_ref: Option<String> = row.try_get("nick_password_secret_ref")?;
@@ -1632,6 +1647,8 @@ fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
         tls_server_name: row.try_get("tls_server_name")?,
         nick: row.try_get("nick")?,
         alt_nicks,
+        auto_join_channels,
+        encoding: row.try_get("encoding")?,
         username: row.try_get("username")?,
         realname: row.try_get("realname")?,
         auth_method: auth_method_from_str(&auth_method),
@@ -2007,6 +2024,8 @@ mod tests {
             tls_server_name: Some("irc.example.test".to_string()),
             nick: "tester".to_string(),
             alt_nicks: vec!["tester_".to_string(), "tester__".to_string()],
+            auto_join_channels: Vec::new(),
+            encoding: default_encoding(),
             username: "tester".to_string(),
             realname: "Nexus Tester".to_string(),
             auth_method: AuthMethod::SaslPlain,
@@ -2212,6 +2231,51 @@ mod tests {
             .expect("provider");
         assert!(!loaded.has_secret);
         assert_eq!(loaded.name, "Updated provider");
+    }
+
+    #[tokio::test]
+    async fn server_identity_fields_roundtrip() {
+        let (_directory, storage) = test_storage().await;
+        let mut server = sample_server("server-identity");
+        server.auto_join_channels = vec![
+            "#rust".to_string(),
+            "#中文".to_string(),
+            "#general".to_string(),
+        ];
+        server.encoding = "GBK".to_string();
+
+        storage.save_server(&server).await.expect("save server");
+
+        let loaded = storage
+            .get_server("server-identity")
+            .await
+            .expect("get server")
+            .expect("server");
+        assert_eq!(loaded.auto_join_channels, server.auto_join_channels);
+        assert_eq!(loaded.encoding, "GBK");
+
+        let listed = storage.list_servers().await.expect("list servers");
+        let listed = listed
+            .into_iter()
+            .find(|candidate| candidate.id == "server-identity")
+            .expect("listed server");
+        assert_eq!(listed.auto_join_channels, server.auto_join_channels);
+        assert_eq!(listed.encoding, "GBK");
+
+        let mut updated = loaded;
+        updated.auto_join_channels = vec!["#updated".to_string()];
+        updated.encoding = "windows-1252".to_string();
+        let updated = storage.save_server(&updated).await.expect("update server");
+        assert_eq!(updated.auto_join_channels, vec!["#updated"]);
+        assert_eq!(updated.encoding, "windows-1252");
+
+        let mut empty_encoding = sample_server("server-empty-encoding");
+        empty_encoding.encoding = "   ".to_string();
+        let saved = storage
+            .save_server(&empty_encoding)
+            .await
+            .expect("save empty encoding");
+        assert_eq!(saved.encoding, "utf-8");
     }
 
     #[tokio::test]

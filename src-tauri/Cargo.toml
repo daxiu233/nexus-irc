@@ -36,6 +36,7 @@ rustls = { version = "0.23.47", default-features = false, features = ["ring", "s
 rustls-native-certs = "0.8.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider", "http2", "charset", "system-proxy"] }
 irc-proto = { version = "1.1.0", default-features = false }
+encoding_rs = "0.8"
 
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "json"] }
 keyring = "4.2.0"

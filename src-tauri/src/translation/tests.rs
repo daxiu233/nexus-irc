@@ -702,6 +702,8 @@ fn sample_server() -> ServerConfig {
         tls_server_name: None,
         nick: "tester".to_string(),
         alt_nicks: Vec::new(),
+        auto_join_channels: Vec::new(),
+        encoding: "utf-8".to_string(),
         username: "tester".to_string(),
         realname: "Tester".to_string(),
         auth_method: crate::models::AuthMethod::None,

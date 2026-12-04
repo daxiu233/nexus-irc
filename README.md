@@ -8,6 +8,7 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 
 - 已产出可运行的 **macOS 原生 `.app`**（Tauri 2 + Rust + React），不是网页壳。
 - 已实现真实 IRC 连接：TLS、CAP/SASL 状态机、JOIN、PRIVMSG、成员列表、自动重连。
+- 四步首次连接向导完整支持昵称、备用昵称、Ident、Real Name、服务器密码、SASL PLAIN/EXTERNAL、NickServ、自动加入频道、连接编码、代理与连接测试。
 - 已实现 SQLite 历史、双语消息、六个翻译 Provider 适配器、Keychain 凭据。
 - 已实现 SOCKS5 / HTTP CONNECT 代理，可在设置中按网络绑定。
 - 已实现可自定义全局快捷键，带冲突检测和恢复默认。
@@ -16,7 +17,7 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 - 长消息按 IRC 512 字节限制分段发送，客户端 UI 自动合并为一条显示。
 - 已接入 macOS 原生通知（提及/私信）和 Dock 未读徽标。
 - 已连接 Libera.Chat 的 `#libera` / `#python` 做过原生窗口验收。
-- 测试：Rust 66 项、前端 22 项通过；`pnpm build` 与 `cargo test` 通过。
+- 测试：Rust 82 项、前端 33 项通过；`pnpm build` 与 `cargo test` 通过。
 
 ## 截图
 
@@ -24,7 +25,7 @@ Nexus IRC 是一款 macOS 优先、免费开源的现代 IRC 客户端。它使�
 
 ![Nexus IRC 原生深色窗口](docs/screenshots/native-dark.png)
 
-![首次启动引导](docs/screenshots/onboarding-dark.png)
+![首次启动引导](docs/screenshots/onboarding-light.png)
 
 ## 开发与构建
 
@@ -42,7 +43,8 @@ pnpm tauri build --bundles app,dmg  # 产出 macOS .app 和 DMG
 ## 核心方向
 
 - 三栏布局 + 可选成员面板 + 双语消息 + 全局命令面板。
-- 真实 IRC 协议：多服务器、TLS、SASL、IRCv3 能力协商、自动重连。
+- 真实 IRC 协议：多服务器、TLS、SASL PLAIN/EXTERNAL、NickServ、IRCv3 能力协商、自动重连。
+- 传统 IRC 连接配置：Nickname、Alternate Nick、Username/Ident、Real Name、Server Password、自动加入频道、UTF-8/GBK/Shift_JIS 等编码。
 - 多翻译服务商：DeepL、Google Cloud Translation、OpenAI、OpenAI Compatible、Ollama、LibreTranslate。
 - 原文永不丢失；翻译异步执行，失败不影响 IRC 收发。
 - 本地优先：SQLite 历史、macOS Keychain 保存凭据、不强制账号。

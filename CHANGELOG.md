@@ -11,6 +11,8 @@
 - Settings opens in a separate native WebviewWindow.
 - Workspace import, unread jump, and drag reordering for channels/DMs.
 - Long IRC messages are segmented on the wire and merged in the UI.
+- Traditional IRC onboarding now captures Nickname, alternate nick, Username/Ident, Real Name, server password, SASL PLAIN/EXTERNAL, NickServ, auto-join channels, encoding, proxy, and a live connection test.
+- IRC connections support UTF-8, ISO-8859-1/Windows-1252, GBK, Shift_JIS, EUC-KR, and Big5 wire encodings.
 - Light, dark, and system themes; command palette; onboarding; settings.
 - Native notification service for mentions and direct messages, with Dock unread badge.
 - GitHub Actions CI and unsigned `.app` bundling.

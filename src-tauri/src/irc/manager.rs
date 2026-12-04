@@ -1,9 +1,12 @@
 use crate::error::{AppError, AppResult};
 use crate::events::EventBus;
+use crate::irc::codec::encoding_for_label;
 use crate::irc::connection::{Connector, DirectConnector, ProxyConnector};
 use crate::irc::session::SessionHandle;
 use crate::irc::status::StatusSink;
-use crate::models::{ConnectionState, ConnectionStatus, ServerConfig};
+use crate::models::{
+    ConnectionState, ConnectionStatus, ConnectionTestResult, ServerConfig, default_encoding,
+};
 use crate::security::SecretStore;
 use crate::storage::SharedStorage;
 use std::collections::HashMap;
@@ -165,6 +168,26 @@ impl IrcManager {
         Ok(true)
     }
 
+    pub async fn test_connection(&self, config: ServerConfig) -> AppResult<ConnectionTestResult> {
+        let mut config = config;
+        normalize_connection_config(&mut config)?;
+        let connector = self.connector_for(&config).await?;
+        let proxy = config
+            .proxy_id
+            .as_deref()
+            .is_some_and(|proxy_id| !proxy_id.trim().is_empty());
+
+        let started = std::time::Instant::now();
+        let stream = crate::irc::connection::establish_stream(&config, connector.as_ref()).await?;
+        drop(stream);
+
+        Ok(ConnectionTestResult {
+            latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            tls: config.tls,
+            proxy,
+        })
+    }
+
     pub async fn disconnect(&self, server_id: &str) -> AppResult<()> {
         let handle = self
             .sessions
@@ -247,21 +270,8 @@ fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
     if config.id.trim().is_empty() {
         return Err(AppError::invalid("server id is required"));
     }
-    if config.host.trim().is_empty() {
-        return Err(AppError::invalid("server host is required"));
-    }
-    if config
-        .host
-        .chars()
-        .any(|character| character.is_whitespace() || matches!(character, '\r' | '\n' | '\0'))
-    {
-        return Err(AppError::invalid(
-            "server host contains an invalid character",
-        ));
-    }
-    if config.port == 0 {
-        return Err(AppError::invalid("server port must be greater than zero"));
-    }
+    normalize_connection_config(config)?;
+
     if config.nick.trim().is_empty() {
         return Err(AppError::invalid("nickname is required"));
     }
@@ -285,6 +295,52 @@ fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
     }
     config.send_interval_ms = crate::models::clamp_send_interval_ms(config.send_interval_ms);
 
+    Ok(())
+}
+
+fn normalize_connection_config(config: &mut ServerConfig) -> AppResult<()> {
+    if config.host.trim().is_empty() {
+        return Err(AppError::invalid("server host is required"));
+    }
+    if config
+        .host
+        .chars()
+        .any(|character| character.is_whitespace() || matches!(character, '\r' | '\n' | '\0'))
+    {
+        return Err(AppError::invalid(
+            "server host contains an invalid character",
+        ));
+    }
+    if config.port == 0 {
+        return Err(AppError::invalid("server port must be greater than zero"));
+    }
+
+    let encoding = config.encoding.trim();
+    config.encoding = if encoding.is_empty() {
+        default_encoding()
+    } else {
+        encoding.to_string()
+    };
+    encoding_for_label(&config.encoding).map_err(|error| AppError::invalid(error.to_string()))?;
+    validate_auto_join_channels(&config.auto_join_channels)?;
+
+    Ok(())
+}
+
+fn validate_auto_join_channels(channels: &[String]) -> AppResult<()> {
+    for channel in channels {
+        if channel.trim().is_empty() {
+            continue;
+        }
+        if channel
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(AppError::invalid(
+                "auto-join channels cannot contain whitespace or control characters",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -329,6 +385,8 @@ mod tests {
             tls_server_name: None,
             nick: "tester".to_string(),
             alt_nicks: vec!["tester_".to_string(), "tester__".to_string()],
+            auto_join_channels: Vec::new(),
+            encoding: "utf-8".to_string(),
             username: "tester".to_string(),
             realname: "Nexus Tester".to_string(),
             auth_method: AuthMethod::None,
@@ -341,6 +399,45 @@ mod tests {
             proxy_id: None,
             send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
         }
+    }
+
+    #[test]
+    fn connection_test_normalization_does_not_require_identity_fields() {
+        let mut config = test_config(6697);
+        config.id.clear();
+        config.nick.clear();
+        config.username.clear();
+        config.realname.clear();
+
+        normalize_connection_config(&mut config).expect("connection test config");
+    }
+
+    #[test]
+    fn normalize_config_defaults_and_validates_encoding() {
+        let mut config = test_config(6697);
+        config.encoding = " GBK ".to_string();
+        normalize_config(&mut config).expect("supported encoding");
+        assert_eq!(config.encoding, "GBK");
+
+        config.encoding = "   ".to_string();
+        normalize_config(&mut config).expect("empty encoding defaults");
+        assert_eq!(config.encoding, "utf-8");
+
+        config.encoding = "KOI8-R".to_string();
+        assert!(normalize_config(&mut config).is_err());
+    }
+
+    #[test]
+    fn normalize_config_rejects_auto_join_injection() {
+        let mut config = test_config(6697);
+        config.auto_join_channels = vec!["#ok".to_string(), "   ".to_string()];
+        normalize_config(&mut config).expect("valid auto-join channels");
+
+        config.auto_join_channels = vec!["#bad\r\nQUIT".to_string()];
+        assert!(normalize_config(&mut config).is_err());
+
+        config.auto_join_channels = vec!["#bad channel".to_string()];
+        assert!(normalize_config(&mut config).is_err());
     }
 
     async fn start_mock_server() -> (
@@ -1259,6 +1356,55 @@ mod tests {
             expect_delta(next_member_event(&mut event_rx, wait).await),
             (Vec::new(), vec!["bob".to_string()])
         );
+    }
+
+    #[tokio::test]
+    async fn connection_test_reaches_server_without_saved_identity() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (port, _client_lines, _inject, mock_task) = start_mock_server().await;
+        let manager = IrcManager::new(
+            Arc::new(storage),
+            Arc::new(MemorySecretStore::new()),
+            EventBus::new(32),
+        );
+        let mut config = test_config(port);
+        config.id.clear();
+        config.nick.clear();
+        config.username.clear();
+        config.realname.clear();
+
+        let result = manager
+            .test_connection(config)
+            .await
+            .expect("connection test");
+        assert!(!result.tls);
+        assert!(!result.proxy);
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn auto_join_channels_are_sent_after_welcome() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let (port, mut client_lines, _inject, mock_task) = start_mock_server().await;
+        let manager = IrcManager::new(
+            Arc::new(storage),
+            Arc::new(MemorySecretStore::new()),
+            EventBus::new(32),
+        );
+        let mut config = test_config(port);
+        config.auto_join_channels =
+            vec!["#auto".to_string(), "#AUTO".to_string(), "   ".to_string()];
+
+        manager.connect(config).await.expect("connect");
+        recv_until(&mut client_lines, "CAP REQ", Duration::from_secs(5)).await;
+        recv_until(&mut client_lines, "CAP END", Duration::from_secs(5)).await;
+        recv_until(&mut client_lines, "JOIN #auto", Duration::from_secs(5)).await;
 
         manager.disconnect("test-server").await.expect("disconnect");
         mock_task.abort();

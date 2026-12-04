@@ -174,6 +174,10 @@ pub struct ServerConfig {
     pub tls_server_name: Option<String>,
     pub nick: String,
     pub alt_nicks: Vec<String>,
+    #[serde(default)]
+    pub auto_join_channels: Vec<String>,
+    #[serde(default = "default_encoding")]
+    pub encoding: String,
     pub username: String,
     pub realname: String,
     pub auth_method: AuthMethod,
@@ -221,6 +225,8 @@ impl Default for ServerConfig {
             tls_server_name: None,
             nick: String::new(),
             alt_nicks: Vec::new(),
+            auto_join_channels: Vec::new(),
+            encoding: default_encoding(),
             username: String::new(),
             realname: String::new(),
             auth_method: AuthMethod::None,
@@ -234,6 +240,18 @@ impl Default for ServerConfig {
             send_interval_ms: DEFAULT_SEND_INTERVAL_MS,
         }
     }
+}
+
+pub fn default_encoding() -> String {
+    "utf-8".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTestResult {
+    pub latency_ms: u64,
+    pub tls: bool,
+    pub proxy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -607,5 +625,31 @@ mod tests {
         assert_eq!(json["kind"], "socks5");
         assert!(json.get("username").is_some());
         assert_eq!(json["port"], 1080);
+    }
+
+    #[test]
+    fn server_config_defaults_identity_fields_for_legacy_json() {
+        let mut value =
+            serde_json::to_value(ServerConfig::default()).expect("serialize server config");
+        let object = value.as_object_mut().expect("server config object");
+        object.remove("autoJoinChannels");
+        object.remove("encoding");
+
+        let config: ServerConfig = serde_json::from_value(value).expect("legacy server config");
+        assert!(config.auto_join_channels.is_empty());
+        assert_eq!(config.encoding, "utf-8");
+    }
+
+    #[test]
+    fn connection_test_result_uses_camel_case_fields() {
+        let json = serde_json::to_value(ConnectionTestResult {
+            latency_ms: 42,
+            tls: true,
+            proxy: false,
+        })
+        .expect("serialize connection test result");
+        assert_eq!(json["latencyMs"], 42);
+        assert_eq!(json["tls"], true);
+        assert_eq!(json["proxy"], false);
     }
 }

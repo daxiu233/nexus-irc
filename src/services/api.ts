@@ -9,6 +9,7 @@ import {
 } from "@/mocks/demo";
 import type {
   Bootstrap,
+  ConnectionTestResult,
   ConnectionStatus,
   Conversation,
   DraftTranslationRequest,
@@ -155,6 +156,20 @@ export async function createServer(server: ServerConfig): Promise<ServerConfig> 
     };
   }
   return invoke<ServerConfig>("create_server", { server });
+}
+
+export async function testServerConnection(
+  server: ServerConfig,
+): Promise<ConnectionTestResult> {
+  if (isDemoMode()) {
+    await new Promise((resolve) => setTimeout(resolve, 720));
+    return {
+      latencyMs: 54 + Math.round(Math.random() * 88),
+      tls: server.tls,
+      proxy: Boolean(server.proxyId),
+    };
+  }
+  return invoke<ConnectionTestResult>("test_server_connection", { server });
 }
 
 export async function setServerSecret(

@@ -93,6 +93,14 @@ export interface ServerConfig {
   proxyId: string | null;
   /** Sustained interval between outbound lines (flood control), in ms. */
   sendIntervalMs: number;
+  autoJoinChannels: string[];
+  encoding: string;
+}
+
+export interface ConnectionTestResult {
+  latencyMs: number;
+  tls: boolean;
+  proxy: boolean;
 }
 
 export interface ConnectionStatus {

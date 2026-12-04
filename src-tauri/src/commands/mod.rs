@@ -1,10 +1,10 @@
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Bootstrap, ConnectionStatus, Conversation, DraftTranslationRequest, ImportSummary,
-    JoinPartRequest, Member, MessagePage, Preferences, ProviderConfig, ProviderHealth,
-    ProviderHealthStatus, ProviderInput, ProviderSecretInput, ProxyConfig, ProxyInput, SearchHit,
-    SendMessageRequest, ServerConfig, ServerView, TranslateMessageRequest, TranslationResult,
-    TranslationView, WorkspaceImport,
+    Bootstrap, ConnectionStatus, ConnectionTestResult, Conversation, DraftTranslationRequest,
+    ImportSummary, JoinPartRequest, Member, MessagePage, Preferences, ProviderConfig,
+    ProviderHealth, ProviderHealthStatus, ProviderInput, ProviderSecretInput, ProxyConfig,
+    ProxyInput, SearchHit, SendMessageRequest, ServerConfig, ServerView, TranslateMessageRequest,
+    TranslationResult, TranslationView, WorkspaceImport,
 };
 use crate::state::AppState;
 use std::collections::{HashMap, HashSet};
@@ -216,6 +216,14 @@ pub async fn connect_server(state: State<'_, AppState>, server_id: String) -> Ap
 #[tauri::command]
 pub async fn disconnect_server(state: State<'_, AppState>, server_id: String) -> AppResult<()> {
     state.irc.disconnect(&server_id).await
+}
+
+#[tauri::command]
+pub async fn test_server_connection(
+    state: State<'_, AppState>,
+    server: ServerConfig,
+) -> AppResult<ConnectionTestResult> {
+    state.irc.test_connection(server).await
 }
 
 #[tauri::command]

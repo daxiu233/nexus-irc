@@ -1,6 +1,6 @@
 mod cap;
 mod codec;
-mod connection;
+pub(crate) mod connection;
 mod manager;
 mod message_split;
 mod parser;
