@@ -94,6 +94,22 @@ export async function listMessages(
   return page;
 }
 
+/** Server buffer: the server's messages that belong to no conversation. */
+export async function listServerMessages(
+  serverId: string,
+  limit = 100,
+  before: number | null = null,
+): Promise<MessagePage> {
+  if (isDemoMode()) return { messages: [], hasMore: false };
+  const page = await invoke<MessagePage>("list_server_messages", {
+    serverId,
+    limit,
+    before,
+  });
+  page.messages.sort((a, b) => a.timestamp - b.timestamp);
+  return page;
+}
+
 export async function listMembers(conversationId: string): Promise<Member[]> {
   if (isDemoMode()) {
     return structuredClone(demoMembers[conversationId] ?? []);

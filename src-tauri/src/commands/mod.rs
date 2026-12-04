@@ -242,6 +242,19 @@ pub async fn list_messages(
 }
 
 #[tauri::command]
+pub async fn list_server_messages(
+    state: State<'_, AppState>,
+    server_id: String,
+    limit: Option<u32>,
+    before: Option<i64>,
+) -> AppResult<MessagePage> {
+    state
+        .storage
+        .list_server_messages(&server_id, limit.unwrap_or(100), before)
+        .await
+}
+
+#[tauri::command]
 pub async fn search_messages(
     state: State<'_, AppState>,
     query: String,

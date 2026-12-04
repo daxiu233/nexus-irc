@@ -5,6 +5,8 @@ import { NetworkRail } from "@/components/layout/network-rail";
 import { SidebarResizer } from "@/components/layout/sidebar-resizer";
 import { TitleBar } from "@/components/layout/title-bar";
 import { ChatWorkspace } from "@/components/chat/chat-workspace";
+import { ServerBufferView } from "@/components/chat/server-buffer-view";
+import { useServerBufferStore } from "@/stores/server-buffer-store";
 import { CommandPalette } from "@/components/command-palette/command-palette";
 import { JoinChannelDialog } from "@/components/chat/join-channel-dialog";
 import { Onboarding } from "@/components/onboarding/onboarding";
@@ -30,6 +32,7 @@ export default function App() {
   const onboardingOpen = useAppStore((state) => state.onboardingOpen);
   const setChannelWidth = useAppStore((state) => state.setChannelWidth);
   const setMemberWidth = useAppStore((state) => state.setMemberWidth);
+  const serverBufferId = useServerBufferStore((state) => state.openServerId);
 
   useAppearance();
   useDockBadge();
@@ -90,7 +93,7 @@ export default function App() {
             </div>
           ) : null}
 
-          <ChatWorkspace />
+          {serverBufferId ? <ServerBufferView serverId={serverBufferId} /> : <ChatWorkspace />}
 
           {memberPanelVisible ? (
             <div

@@ -735,7 +735,24 @@ impl Storage {
         limit: u32,
         before: Option<i64>,
     ) -> AppResult<MessagePage> {
-        self.list_messages_inner(conversation_id, limit, before, None)
+        self.list_messages_inner(
+            MessageScope::Conversation(conversation_id),
+            limit,
+            before,
+            None,
+        )
+        .await
+    }
+
+    /// The server buffer: messages that belong to no conversation (server
+    /// notices, MOTD and other numerics, server errors).
+    pub async fn list_server_messages(
+        &self,
+        server_id: &str,
+        limit: u32,
+        before: Option<i64>,
+    ) -> AppResult<MessagePage> {
+        self.list_messages_inner(MessageScope::ServerBuffer(server_id), limit, before, None)
             .await
     }
 
@@ -745,21 +762,30 @@ impl Storage {
         limit: u32,
         cursor: Option<&MessageCursor>,
     ) -> AppResult<MessagePage> {
-        self.list_messages_inner(conversation_id, limit, None, cursor)
-            .await
+        self.list_messages_inner(
+            MessageScope::Conversation(conversation_id),
+            limit,
+            None,
+            cursor,
+        )
+        .await
     }
 
     async fn list_messages_inner(
         &self,
-        conversation_id: &str,
+        scope: MessageScope<'_>,
         limit: u32,
         before: Option<i64>,
         cursor: Option<&MessageCursor>,
     ) -> AppResult<MessagePage> {
         let limit = limit.clamp(1, 500);
+        let (scope_filter, scope_id) = match scope {
+            MessageScope::Conversation(id) => ("m.conversation_id = ?", id),
+            MessageScope::ServerBuffer(id) => ("m.server_id = ? AND m.conversation_id IS NULL", id),
+        };
         let mut sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages m {MESSAGE_TRANSLATION_JOIN}
-             WHERE m.conversation_id = ? AND m.is_deleted = 0"
+             WHERE {scope_filter} AND m.is_deleted = 0"
         );
         if cursor.is_some() {
             sql.push_str(" AND (m.received_at < ? OR (m.received_at = ? AND m.id < ?))");
@@ -768,7 +794,7 @@ impl Storage {
         }
         sql.push_str(" ORDER BY m.received_at DESC, m.id DESC LIMIT ?");
 
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(conversation_id);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(scope_id);
         if let Some(cursor) = cursor {
             query = query
                 .bind(cursor.received_at)
@@ -2309,6 +2335,96 @@ mod tests {
         .await
         .expect("usage row");
         assert_eq!((characters, requests, errors), (15, 2, 1));
+    }
+
+    #[tokio::test]
+    async fn server_buffer_lists_only_conversationless_messages_of_that_server() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-a"))
+            .await
+            .expect("server a");
+        storage
+            .save_server(&sample_server("server-b"))
+            .await
+            .expect("server b");
+        storage
+            .save_conversation(&sample_conversation("server-a", None))
+            .await
+            .expect("conversation");
+        let mut in_channel = sample_message("in-channel", 100, "channel text");
+        in_channel.server_id = "server-a".to_string();
+        in_channel.conversation_id = Some("conversation-1".to_string());
+        storage
+            .insert_message(&in_channel)
+            .await
+            .expect("channel msg");
+        for (id, server, timestamp) in [
+            ("motd-1", "server-a", 110),
+            ("motd-2", "server-a", 120),
+            ("other", "server-b", 130),
+        ] {
+            let mut message = sample_message(id, timestamp, id);
+            message.server_id = server.to_string();
+            message.conversation_id = None;
+            message.kind = MessageKind::Server;
+            storage.insert_message(&message).await.expect("server msg");
+        }
+
+        let page = storage
+            .list_server_messages("server-a", 10, None)
+            .await
+            .expect("server buffer");
+        let ids = page
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["motd-2", "motd-1"]);
+        assert!(!page.has_more);
+
+        let older = storage
+            .list_server_messages("server-a", 1, Some(120))
+            .await
+            .expect("older page");
+        assert_eq!(older.messages.len(), 1);
+        assert_eq!(older.messages[0].id, "motd-1");
+    }
+
+    #[tokio::test]
+    async fn workspace_import_is_all_or_nothing() {
+        let (_directory, storage) = test_storage().await;
+        let first = sample_conversation("server-a", None);
+        let mut clash = sample_conversation("server-a", None);
+        clash.id = "conversation-2".to_string();
+        // Same (server, kind, name_key) as `first`: violates UNIQUE.
+        let error = storage
+            .import_workspace(&[sample_server("server-a")], &[first.clone(), clash])
+            .await
+            .expect_err("conflicting conversations must fail");
+        assert!(!error.message.is_empty());
+        assert!(storage.list_servers().await.expect("servers").is_empty());
+        assert!(
+            storage
+                .list_conversations()
+                .await
+                .expect("conversations")
+                .is_empty()
+        );
+
+        storage
+            .import_workspace(&[sample_server("server-a")], &[first])
+            .await
+            .expect("clean import");
+        assert_eq!(storage.list_servers().await.expect("servers").len(), 1);
+        assert_eq!(
+            storage
+                .list_conversations()
+                .await
+                .expect("conversations")
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

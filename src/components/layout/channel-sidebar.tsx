@@ -11,6 +11,7 @@ import {
   MoreHorizontal,
   Plus,
   Search,
+  Server,
   Settings2,
   Star,
   StarOff,
@@ -21,6 +22,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
+import { useServerBufferStore } from "@/stores/server-buffer-store";
 import type { Conversation } from "@/types/ipc";
 import { isImeComposing } from "@/lib/composer";
 import { connectionLabel } from "@/components/layout/network-rail";
@@ -276,6 +278,27 @@ function SidebarSection({
       </button>
       {open ? <div className="space-y-px">{children}</div> : null}
     </section>
+  );
+}
+
+/** Opens the network's server buffer (MOTD, notices, numerics, errors). */
+function ServerBufferEntry({ serverId }: { serverId: string }) {
+  const openServerId = useServerBufferStore((state) => state.openServerId);
+  const open = useServerBufferStore((state) => state.open);
+  const active = openServerId === serverId;
+  return (
+    <button
+      type="button"
+      className={cn(
+        "mb-1 flex h-8 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]",
+        active && "bg-[var(--bg-selected)] text-[var(--text-primary)]",
+      )}
+      aria-current={active ? "page" : undefined}
+      onClick={() => void open(serverId)}
+    >
+      <Server className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="truncate">服务器消息</span>
+    </button>
   );
 }
 
@@ -564,6 +587,8 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           setDropTarget(null);
         }}
       >
+        {activeServerId ? <ServerBufferEntry serverId={activeServerId} /> : null}
+
         {favorites.length > 0 ? (
           <SidebarSection
             title="收藏"

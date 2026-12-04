@@ -1653,7 +1653,13 @@ impl SessionRuntime {
             other if other.is_error() => {
                 self.publish_server_error(raw, message, other as u16, args);
             }
-            _ => {}
+            // Channel metadata already reflected in the conversation.
+            other if matches!(other as u16, 328 | 329 | 333) => {}
+            other => {
+                // MOTD, LUSERS, WHOIS, LIST and every other informational
+                // numeric goes to the server buffer instead of being dropped.
+                self.publish_server_info(raw, message, other as u16, args);
+            }
         }
         Ok(())
     }
@@ -2377,6 +2383,22 @@ impl SessionRuntime {
         }
     }
 
+    fn publish_server_info(&self, raw: &str, message: &IrcMessage, code: u16, args: &[String]) {
+        let tags = TagMap::from_message(message);
+        let chat_message = self.build_message(
+            None,
+            None,
+            MessageKind::Server,
+            server_info_text(code, args),
+            Some(raw.to_string()),
+            tags.time_ms().unwrap_or_else(now_ms),
+            tags.msgid().map(str::to_string),
+            false,
+            false,
+        );
+        self.publish_message(chat_message);
+    }
+
     fn publish_server_error(&self, raw: &str, message: &IrcMessage, code: u16, args: &[String]) {
         let tags = TagMap::from_message(message);
         let content = format!("{code:03} {}", args.join(" "));
@@ -2992,6 +3014,22 @@ fn reply_not_connected(command: SessionCommand) {
     }
 }
 
+/// Server-buffer text for an informational numeric: the arguments without
+/// our own nick (always first), or the bare code when nothing is left.
+fn server_info_text(code: u16, args: &[String]) -> String {
+    let text = args
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.trim().is_empty() {
+        format!("{code:03}")
+    } else {
+        text
+    }
+}
+
 fn strip_status_prefix<'a>(isupport: &Isupport, target: &'a str) -> &'a str {
     let stripped = target.trim_start_matches(|character| isupport.statusmsg.contains(character));
     if isupport.is_channel(stripped) {
@@ -3084,6 +3122,13 @@ mod tests {
         assert!(!limiter.allow("dave", start), "global limit");
         let later = start + CTCP_WINDOW;
         assert!(limiter.allow("alice", later), "window slides");
+    }
+
+    #[test]
+    fn server_info_text_drops_our_nick() {
+        let args = ["tester", "- Welcome to MockNet -"].map(str::to_string);
+        assert_eq!(server_info_text(372, &args), "- Welcome to MockNet -");
+        assert_eq!(server_info_text(5, &["tester".to_string()]), "005");
     }
 
     #[test]

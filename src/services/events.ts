@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isDesktopRuntime } from "@/services/api";
 import { useChatStore } from "@/stores/chat-store";
+import { useServerBufferStore } from "@/stores/server-buffer-store";
 import { useAppStore } from "@/stores/app-store";
 import { notifyForMessage } from "@/services/notifications";
 import { announcementFor, useAnnouncer } from "@/services/announcer";
@@ -120,6 +121,10 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
       () =>
         listen<Message>("irc://message", ({ payload }) =>
           run(() => {
+            if (payload.conversationId === null) {
+              useServerBufferStore.getState().append(payload);
+              return;
+            }
             useChatStore.getState().appendMessage(payload);
             void notifyForMessage(payload);
             announceMessage(payload);
