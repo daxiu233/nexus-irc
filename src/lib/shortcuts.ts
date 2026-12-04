@@ -57,8 +57,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: "toggleSidebar",
-    label: "显示/隐藏频道侧边栏",
-    description: "为聊天区腾出更多空间",
+    label: "展开 / 缩略侧边栏",
+    description: "在完整分组列表与单列图标条之间切换",
     defaultBinding: "Mod+B",
   },
   {

@@ -66,7 +66,10 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      if (matchesShortcut(event, app.shortcuts.toggleSidebar)) {
+      if (
+        matchesShortcut(event, app.shortcuts.toggleSidebar) ||
+        matchesShortcut(event, "Mod+\\")
+      ) {
         event.preventDefault();
         app.setChannelSidebarVisible(!app.channelSidebarVisible);
         return;

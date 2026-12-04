@@ -9,6 +9,7 @@ const SUGGESTIONS = ["#general", "#rust", "#linux", "#debian", "#python", "#secu
 
 export function JoinChannelDialog() {
   const open = useAppStore((state) => state.joinDialogOpen);
+  const joinDialogServerId = useAppStore((state) => state.joinDialogServerId);
   const setOpen = useAppStore((state) => state.setJoinDialogOpen);
   const activeServerId = useChatStore((state) => state.activeServerId);
   const servers = useChatStore((state) => state.servers);
@@ -21,9 +22,9 @@ export function JoinChannelDialog() {
   useEffect(() => {
     if (!open) return;
     setChannel("");
-    setServerId(activeServerId ?? servers[0]?.config.id ?? "");
+    setServerId(joinDialogServerId ?? activeServerId ?? servers[0]?.config.id ?? "");
     setJoining(false);
-  }, [activeServerId, open, servers]);
+  }, [activeServerId, joinDialogServerId, open, servers]);
 
   const submit = async () => {
     const target = channel.trim();

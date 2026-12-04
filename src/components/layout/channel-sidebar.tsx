@@ -9,9 +9,11 @@ import {
   Copy,
   Hash,
   Languages,
+  LayoutGrid,
   LogOut,
-  MessageSquare,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   Server,
@@ -23,27 +25,52 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { isImeComposing } from "@/lib/composer";
+import { nickColorStyle } from "@/lib/nick-color";
 import { moveWithinGroup } from "@/lib/reorder";
 import { hasModKey } from "@/lib/shortcuts";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore, serverInitials } from "@/stores/chat-store";
+import { serverInitials, useChatStore } from "@/stores/chat-store";
 import { useServerBufferStore } from "@/stores/server-buffer-store";
-import type { Conversation } from "@/types/ipc";
-import { isImeComposing } from "@/lib/composer";
-import { connectionLabel } from "@/components/layout/network-rail";
+import type { ConnectionState, Conversation, ServerView } from "@/types/ipc";
 
 interface ChannelSidebarProps {
   width: number;
+  collapsed?: boolean;
 }
 
 type SectionKey = "favorites" | "channels" | "dms";
 
 const SECTIONS_KEY = "nexus.sidebar.sections.v1";
+const NETWORKS_KEY = "nexus.sidebar.networks.v1";
+const COLLAPSED_WIDTH = 52;
 const DEFAULT_SECTIONS: Record<SectionKey, boolean> = {
   favorites: true,
   channels: true,
   dms: true,
 };
+
+export function connectionLabel(state: ConnectionState): string {
+  switch (state) {
+    case "connected":
+      return "已连接";
+    case "connecting":
+      return "正在连接";
+    case "reconnecting":
+      return "正在重连";
+    case "error":
+      return "连接出错";
+    default:
+      return "未连接";
+  }
+}
+
+/** Deterministic two-character monogram for channel icons across both sidebar modes. */
+export function channelMonogram(name: string): string {
+  const stripped = name.trim().replace(/^[#&+!]+/, "");
+  const first = Array.from(stripped)[0];
+  return first ? `#${first.toLocaleUpperCase()}` : "#";
+}
 
 /** Expanded/collapsed state of the sidebar groups, remembered across launches. */
 export function readSections(): Record<SectionKey, boolean> {
@@ -69,6 +96,32 @@ function writeSections(sections: Record<SectionKey, boolean>): void {
     // Remembering collapsed groups is a convenience only.
   }
 }
+
+/** Expanded/collapsed state of per-network groups, remembered across launches. */
+export function readNetworkGroups(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(NETWORKS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const result: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "boolean") result[key] = value;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeNetworkGroups(groups: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(NETWORKS_KEY, JSON.stringify(groups));
+  } catch {
+    // Remembering collapsed network groups is a convenience only.
+  }
+}
+
 type DropPosition = "before" | "after";
 
 interface DragState {
@@ -80,7 +133,43 @@ interface DragState {
 interface DropTarget {
   conversationId: string;
   group: SectionKey;
+  serverId: string;
   position: DropPosition;
+}
+
+type MoveHandler = ((direction: -1 | 1) => void) | null;
+
+function ChannelIcon({
+  conversation,
+  size = "sm",
+}: {
+  conversation: Conversation;
+  size?: "sm" | "md";
+}) {
+  if (conversation.kind === "dm") {
+    return (
+      <Avatar
+        nick={conversation.name}
+        size="sm"
+        className={cn(
+          "rounded-full",
+          size === "sm" ? "!h-5 !w-5 !text-[8.5px]" : "!h-6 !w-6 !text-[9.5px]",
+        )}
+      />
+    );
+  }
+  return (
+    <span
+      className={cn(
+        "nick-avatar inline-flex shrink-0 select-none items-center justify-center font-bold tracking-[-0.04em]",
+        size === "sm" ? "h-5 w-5 rounded-[6px] text-[9.5px]" : "h-6 w-6 rounded-[7px] text-[10.5px]",
+      )}
+      style={nickColorStyle(conversation.name)}
+      aria-hidden="true"
+    >
+      {channelMonogram(conversation.name)}
+    </span>
+  );
 }
 
 function UnreadBadge({ conversation }: { conversation: Conversation }) {
@@ -100,8 +189,6 @@ function UnreadBadge({ conversation }: { conversation: Conversation }) {
   }
   return null;
 }
-
-type MoveHandler = ((direction: -1 | 1) => void) | null;
 
 function ChannelActions({
   conversation,
@@ -234,6 +321,7 @@ function ChannelActions({
 function ChannelRow({
   conversation,
   group,
+  active,
   dragState,
   dropTarget,
   onSelect,
@@ -245,6 +333,7 @@ function ChannelRow({
 }: {
   conversation: Conversation;
   group: SectionKey;
+  active: boolean;
   /** Keyboard/menu alternative to drag-and-drop; null at the group edge. */
   onMove: { up: MoveHandler; down: MoveHandler };
   dragState: DragState | null;
@@ -267,21 +356,19 @@ function ChannelRow({
   ) => void;
   onDragEnd: () => void;
 }) {
-  const activeConversationId = useChatStore((state) => state.activeConversationId);
-  const active = conversation.id === activeConversationId;
+  const leaveChannel = useChatStore((state) => state.leaveChannel);
   const unread = conversation.unreadCount > 0 || conversation.mentionCount > 0;
   const dragging = dragState?.conversationId === conversation.id;
   const dropPosition =
-    dropTarget?.conversationId === conversation.id && dropTarget.group === group
+    dropTarget?.conversationId === conversation.id &&
+    dropTarget.group === group &&
+    dropTarget.serverId === conversation.serverId
       ? dropTarget.position
       : null;
 
   return (
     <div
-      className={cn(
-        "channel-row group/row",
-        dragging && "opacity-40",
-      )}
+      className={cn("channel-row group/row", dragging && "opacity-40")}
       data-active={active}
       data-unread={unread}
       data-dragging={dragging || undefined}
@@ -314,28 +401,14 @@ function ChannelRow({
           if (!handler) return;
           const button = event.currentTarget;
           handler(event.key === "ArrowUp" ? -1 : 1);
-          // Keep keyboard focus on the moved row after it re-renders.
           window.requestAnimationFrame(() => button.focus());
         }}
       >
-        {conversation.kind === "dm" ? (
-          <span className="relative shrink-0">
-            {/* No presence dot: IRC does not tell us whether the peer is online. */}
-            <Avatar nick={conversation.name} size="xs" className="rounded-full" />
-          </span>
-        ) : (
-          <Hash
-            className={cn(
-              "h-[13px] w-[13px] shrink-0",
-              active ? "text-[var(--accent)]" : "text-[var(--text-tertiary)]",
-            )}
-            strokeWidth={2}
-          />
-        )}
+        <ChannelIcon conversation={conversation} size="sm" />
         <span className="min-w-0 flex-1 truncate text-[13.5px]">{conversation.name}</span>
         {conversation.isFavorite ? (
           <Star
-            className="h-2.5 w-2.5 shrink-0 fill-current text-[var(--orange-bright)] opacity-70"
+            className="h-2.5 w-2.5 shrink-0 fill-current text-[var(--orange-bright)] opacity-75"
             aria-label="已收藏"
           />
         ) : null}
@@ -346,11 +419,26 @@ function ChannelRow({
         onMoveUp={onMove.up}
         onMoveDown={onMove.down}
       />
+      {conversation.kind === "channel" && conversation.isJoined ? (
+        <Tooltip label={`离开 ${conversation.name}`}>
+          <button
+            type="button"
+            className="row-action ui-icon-button h-5 w-5 shrink-0"
+            aria-label={`离开 ${conversation.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void leaveChannel(conversation.id);
+            }}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }
 
-function SidebarSection({
+function SidebarSubsection({
   title,
   count,
   open,
@@ -364,10 +452,10 @@ function SidebarSection({
   children: React.ReactNode;
 }) {
   return (
-    <section className="mb-1">
+    <div className="mt-1">
       <button
         type="button"
-        className="flex h-[30px] w-full items-center gap-1 px-1.5 text-left text-[11px] font-semibold uppercase tracking-[0.055em] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+        className="flex h-[24px] w-full items-center gap-1 px-1.5 text-left text-[10.5px] font-semibold tracking-[0.04em] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
         onClick={onToggle}
         aria-expanded={open}
       >
@@ -382,7 +470,7 @@ function SidebarSection({
         </span>
       </button>
       {open ? <div className="space-y-px">{children}</div> : null}
-    </section>
+    </div>
   );
 }
 
@@ -390,50 +478,186 @@ function SidebarSection({
 function ServerBufferEntry({ serverId }: { serverId: string }) {
   const openServerId = useServerBufferStore((state) => state.openServerId);
   const open = useServerBufferStore((state) => state.open);
+  const close = useServerBufferStore((state) => state.close);
   const active = openServerId === serverId;
   return (
-    <button
-      type="button"
-      className={cn(
-        "mb-1 flex h-8 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]",
-        active && "bg-[var(--bg-selected)] text-[var(--text-primary)]",
-      )}
-      aria-current={active ? "page" : undefined}
-      onClick={() => void open(serverId)}
-    >
-      <Server className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span className="truncate">服务器消息</span>
-    </button>
+    <div className="channel-row group/row" data-active={active}>
+      <button
+        type="button"
+        className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
+        aria-current={active ? "page" : undefined}
+        onClick={() => void open(serverId)}
+      >
+        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-[6px] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+          <Server className="h-3 w-3" aria-hidden="true" />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[13px]">服务器消息</span>
+      </button>
+      {active ? (
+        <button
+          type="button"
+          className="row-action ui-icon-button h-5 w-5 shrink-0"
+          aria-label="关闭服务器消息"
+          onClick={(event) => {
+            event.stopPropagation();
+            close();
+          }}
+        >
+          <X className="h-3 w-3" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
-export function ChannelSidebar({ width }: ChannelSidebarProps) {
+function NetworkGroupHeader({
+  server,
+  expanded,
+  collapsedCount,
+  onToggle,
+  onOpenBuffer,
+  onJoin,
+  onOpenSettings,
+}: {
+  server: ServerView;
+  expanded: boolean;
+  collapsedCount: number;
+  onToggle: () => void;
+  onOpenBuffer: () => void;
+  onJoin: () => void;
+  onOpenSettings: () => void;
+}) {
+  return (
+    <div className="chrome-network-header group/net">
+      <button
+        type="button"
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        aria-label={`${server.config.name}，${connectionLabel(server.status.state)}`}
+      >
+        {expanded ? (
+          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-tertiary)]" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-tertiary)]" />
+        )}
+        <span className="relative grid h-[20px] w-[20px] shrink-0 place-items-center rounded-[6px] bg-[var(--bg-elevated)] text-[9px] font-bold text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]">
+          {serverInitials(server.config.name).toLocaleUpperCase()}
+          <span
+            className="connection-dot"
+            data-state={server.status.state}
+            aria-hidden="true"
+          />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--text-secondary)] group-hover/net:text-[var(--text-primary)]">
+          {server.config.name}
+        </span>
+      </button>
+
+      {!expanded && server.mentionCount > 0 ? (
+        <span className="badge shrink-0" data-tone="mention">
+          {server.mentionCount > 99 ? "99+" : server.mentionCount}
+        </span>
+      ) : !expanded && server.unreadCount > 0 ? (
+        <span className="badge shrink-0" data-tone="muted">
+          {server.unreadCount > 99 ? "99+" : server.unreadCount}
+        </span>
+      ) : !expanded && collapsedCount > 0 ? (
+        <span className="text-[10.5px] tabular-nums text-[var(--text-quaternary)]">
+          {collapsedCount}
+        </span>
+      ) : null}
+
+      <div className="row-action flex items-center gap-0.5">
+        <Tooltip label="服务器消息">
+          <button
+            type="button"
+            className="ui-icon-button h-5 w-5"
+            aria-label={`${server.config.name} 服务器消息`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenBuffer();
+            }}
+          >
+            <Server className="h-3 w-3" />
+          </button>
+        </Tooltip>
+        <Tooltip label="在此网络加入频道">
+          <button
+            type="button"
+            className="ui-icon-button h-5 w-5"
+            aria-label={`在 ${server.config.name} 加入频道`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onJoin();
+            }}
+          >
+            <Plus className="h-3 w-3" />
+          </button>
+        </Tooltip>
+        <Tooltip label="网络设置">
+          <button
+            type="button"
+            className="ui-icon-button h-5 w-5"
+            aria-label={`${server.config.name} 设置`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenSettings();
+            }}
+          >
+            <MoreHorizontal className="h-3 w-3" />
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
+export function ChannelSidebar({ width, collapsed = false }: ChannelSidebarProps) {
   const activeServerId = useChatStore((state) => state.activeServerId);
+  const activeConversationId = useChatStore((state) => state.activeConversationId);
   const servers = useChatStore((state) => state.servers);
   const conversations = useChatStore((state) => state.conversations);
   const selectConversation = useChatStore((state) => state.selectConversation);
-  const reorderConversations = useChatStore(
-    (state) => state.reorderConversations,
-  );
+  const selectServer = useChatStore((state) => state.selectServer);
+  const reorderConversations = useChatStore((state) => state.reorderConversations);
+  const providers = useChatStore((state) => state.providers);
+  const providerHealth = useChatStore((state) => state.providerHealth);
+
+  const openServerBufferId = useServerBufferStore((state) => state.openServerId);
+  const openServerBuffer = useServerBufferStore((state) => state.open);
+
+  const toggleChannelSidebar = useAppStore((state) => state.toggleChannelSidebar);
   const openSettings = useAppStore((state) => state.openSettings);
+  const openOnboarding = useAppStore((state) => state.openOnboarding);
   const setJoinDialogOpen = useAppStore((state) => state.setJoinDialogOpen);
+  const setCommandPaletteOpen = useAppStore((state) => state.setCommandPaletteOpen);
+
   const [query, setQuery] = useState("");
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const suppressSelection = useRef(false);
   const [sections, setSections] = useState<Record<SectionKey, boolean>>(readSections);
+  const [networkGroups, setNetworkGroups] =
+    useState<Record<string, boolean>>(readNetworkGroups);
 
-  const activeServer = servers.find((server) => server.config.id === activeServerId);
-  const serverConversations = useMemo(
-    () =>
-      conversations
-        .filter(
-          (conversation) =>
-            conversation.serverId === activeServerId && conversation.isJoined,
-        )
-        .sort((first, second) => first.sortOrder - second.sortOrder),
-    [activeServerId, conversations],
-  );
+  const activeServer =
+    servers.find((server) => server.config.id === activeServerId) ?? servers[0];
+  const defaultProvider = providers.find((provider) => provider.isDefault);
+  const defaultHealth = defaultProvider ? providerHealth[defaultProvider.id] : undefined;
+
+  const joinedByServer = useMemo(() => {
+    const grouped = new Map<string, Conversation[]>();
+    for (const server of servers) grouped.set(server.config.id, []);
+    const sorted = [...conversations]
+      .filter((conversation) => conversation.isJoined)
+      .sort((first, second) => first.sortOrder - second.sortOrder);
+    for (const conversation of sorted) {
+      const list = grouped.get(conversation.serverId);
+      if (list) list.push(conversation);
+    }
+    return grouped;
+  }, [conversations, servers]);
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const matches = (conversation: Conversation) =>
@@ -441,26 +665,27 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     conversation.name.toLocaleLowerCase().includes(normalizedQuery) ||
     (conversation.topic ?? "").toLocaleLowerCase().includes(normalizedQuery);
 
-  const favorites = serverConversations.filter(
-    (conversation) =>
-      conversation.kind === "channel" &&
-      conversation.isFavorite &&
-      matches(conversation),
-  );
-  const channels = serverConversations.filter(
-    (conversation) =>
-      conversation.kind === "channel" &&
-      !conversation.isFavorite &&
-      matches(conversation),
-  );
-  const dms = serverConversations.filter(
-    (conversation) => conversation.kind === "dm" && matches(conversation),
-  );
-  const totalVisible = favorites.length + channels.length + dms.length;
-  const totalUnread = serverConversations.reduce(
-    (sum, conversation) => sum + conversation.unreadCount,
-    0,
-  );
+  const isNetworkExpanded = (serverId: string) =>
+    normalizedQuery ? true : (networkGroups[serverId] ?? true);
+
+  const allNetworksExpanded =
+    servers.length > 0 && servers.every((server) => networkGroups[server.config.id] ?? true);
+
+  const toggleAllNetworks = () => {
+    const nextExpanded = !allNetworksExpanded;
+    const next: Record<string, boolean> = { ...networkGroups };
+    for (const server of servers) next[server.config.id] = nextExpanded;
+    setNetworkGroups(next);
+    writeNetworkGroups(next);
+  };
+
+  const toggleNetworkGroup = (serverId: string) => {
+    setNetworkGroups((current) => {
+      const next = { ...current, [serverId]: !(current[serverId] ?? true) };
+      writeNetworkGroups(next);
+      return next;
+    });
+  };
 
   const toggleSection = (section: SectionKey) => {
     setSections((current) => {
@@ -470,20 +695,18 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     });
   };
 
+  const selectRow = (conversationId: string) => {
+    if (suppressSelection.current) return;
+    useServerBufferStore.getState().close();
+    void selectConversation(conversationId);
+  };
+
   const resetDrag = () => {
     setDragState(null);
     setDropTarget(null);
     window.setTimeout(() => {
       suppressSelection.current = false;
     }, 50);
-  };
-
-  const selectRow = (conversationId: string) => {
-    if (suppressSelection.current) return;
-    // Re-selecting the active conversation does not change the store, so
-    // leave the server buffer explicitly.
-    useServerBufferStore.getState().close();
-    void selectConversation(conversationId);
   };
 
   const handleDragStart = (
@@ -525,9 +748,15 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     setDropTarget((current) =>
       current?.conversationId === conversation.id &&
       current.group === group &&
+      current.serverId === conversation.serverId &&
       current.position === position
         ? current
-        : { conversationId: conversation.id, group, position },
+        : {
+            conversationId: conversation.id,
+            group,
+            serverId: conversation.serverId,
+            position,
+          },
     );
   };
 
@@ -535,6 +764,8 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     event: React.DragEvent<HTMLDivElement>,
     conversation: Conversation,
     group: SectionKey,
+    serverJoined: Conversation[],
+    groupConversations: Conversation[],
   ) => {
     event.preventDefault();
     event.stopPropagation();
@@ -549,8 +780,6 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
       return;
     }
 
-    const groupConversations =
-      group === "favorites" ? favorites : group === "channels" ? channels : dms;
     const currentIds = groupConversations.map((entry) => entry.id);
     const reorderedIds = currentIds.filter(
       (conversationId) => conversationId !== dragState.conversationId,
@@ -572,7 +801,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
 
     const movedIds = new Set(currentIds);
     let cursor = 0;
-    const fullOrder = serverConversations.map((entry) =>
+    const fullOrder = serverJoined.map((entry) =>
       movedIds.has(entry.id) ? reorderedIds[cursor++] : entry.id,
     );
 
@@ -580,13 +809,14 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     resetDrag();
   };
 
-  const moveHandlers = (conversation: Conversation, group: SectionKey) => {
-    // Reordering a filtered list would be ambiguous; only offer it unfiltered.
+  const moveHandlers = (
+    conversation: Conversation,
+    serverJoined: Conversation[],
+    groupConversations: Conversation[],
+  ) => {
     if (normalizedQuery) return { up: null, down: null };
-    const groupIds = (
-      group === "favorites" ? favorites : group === "channels" ? channels : dms
-    ).map((entry) => entry.id);
-    const serverOrder = serverConversations.map((entry) => entry.id);
+    const groupIds = groupConversations.map((entry) => entry.id);
+    const serverOrder = serverJoined.map((entry) => entry.id);
     const make = (direction: -1 | 1): MoveHandler => {
       const next = moveWithinGroup(serverOrder, groupIds, conversation.id, direction);
       return next ? () => void reorderConversations(conversation.serverId, next) : null;
@@ -594,86 +824,332 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     return { up: make(-1), down: make(1) };
   };
 
-  const renderConversation = (conversation: Conversation, group: SectionKey) => (
-    <ChannelRow
-      onMove={moveHandlers(conversation, group)}
-      key={`${group}-${conversation.id}`}
-      conversation={conversation}
-      group={group}
-      dragState={dragState}
-      dropTarget={dropTarget}
-      onSelect={selectRow}
-      onDragStart={handleDragStart}
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
-      onDragEnd={resetDrag}
-    />
+  const connectedCount = servers.filter(
+    (server) => server.status.state === "connected",
+  ).length;
+  const totalJoined = Array.from(joinedByServer.values()).reduce(
+    (sum, list) => sum + list.length,
+    0,
   );
+  const totalMatching = servers.reduce((sum, server) => {
+    const list = joinedByServer.get(server.config.id) ?? [];
+    return sum + list.filter(matches).length;
+  }, 0);
+
+  if (collapsed) {
+    return (
+      <aside
+        className="channel-sidebar items-center"
+        style={{
+          width: COLLAPSED_WIDTH,
+          minWidth: COLLAPSED_WIDTH,
+          maxWidth: COLLAPSED_WIDTH,
+        }}
+        data-collapsed="true"
+        aria-label="缩略导航栏"
+      >
+        <div className="flex h-[calc(var(--pane-header-height)+1px)] w-full flex-none items-center justify-center border-b border-[var(--border-subtle)]">
+          <Tooltip side="right" label="展开侧边栏 ⌘\">
+            <button
+              type="button"
+              className="chrome-collapse-btn"
+              data-testid="sidebar-toggle-expand"
+              aria-label="展开侧边栏"
+              aria-expanded={false}
+              onClick={toggleChannelSidebar}
+            >
+              <PanelLeftOpen className="h-[15px] w-[15px]" />
+            </button>
+          </Tooltip>
+        </div>
+
+        <nav
+          className="scroll-thin flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto py-2"
+          aria-label="IRC 网络与频道"
+        >
+          {servers.map((server, index) => {
+            const list = joinedByServer.get(server.config.id) ?? [];
+            const favorites = list.filter(
+              (entry) => entry.kind === "channel" && entry.isFavorite,
+            );
+            const channels = list.filter(
+              (entry) => entry.kind === "channel" && !entry.isFavorite,
+            );
+            const dms = list.filter((entry) => entry.kind === "dm");
+            const ordered = [...favorites, ...channels, ...dms];
+            const serverActive = server.config.id === activeServerId;
+            const bufferActive = openServerBufferId === server.config.id;
+
+            return (
+              <div key={server.config.id} className="flex w-full flex-col items-center gap-1">
+                {index > 0 ? (
+                  <div className="my-1 h-px w-6 bg-[var(--border-subtle)]" aria-hidden="true" />
+                ) : null}
+
+                <Tooltip
+                  side="right"
+                  label={`${server.config.name} · ${connectionLabel(server.status.state)}${
+                    server.unreadCount > 0 ? ` · ${server.unreadCount} 条未读` : ""
+                  }`}
+                >
+                  <button
+                    type="button"
+                    className="chrome-rail-tab"
+                    data-active={serverActive && !activeConversationId && !bufferActive}
+                    aria-label={`${server.config.name}，${connectionLabel(server.status.state)}`}
+                    onClick={() => {
+                      useServerBufferStore.getState().close();
+                      void selectServer(server.config.id);
+                    }}
+                  >
+                    <span
+                      className={cn(
+                        "relative grid h-[26px] w-[26px] place-items-center rounded-[8px] text-[10px] font-bold tracking-[-0.02em]",
+                        serverActive
+                          ? "bg-[var(--accent)] text-white"
+                          : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]",
+                      )}
+                    >
+                      {serverInitials(server.config.name).toLocaleUpperCase()}
+                      <span
+                        className="connection-dot"
+                        data-state={server.status.state}
+                        aria-hidden="true"
+                      />
+                    </span>
+                    {server.mentionCount > 0 ? (
+                      <span className="absolute right-0.5 top-0.5 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-[var(--red-bright)] px-1 text-[8px] font-bold leading-none text-white">
+                        {server.mentionCount > 9 ? "9+" : server.mentionCount}
+                      </span>
+                    ) : null}
+                  </button>
+                </Tooltip>
+
+                {bufferActive ? (
+                  <Tooltip side="right" label={`${server.config.name} · 服务器消息`}>
+                    <button
+                      type="button"
+                      className="chrome-rail-tab"
+                      data-active="true"
+                      aria-label={`${server.config.name} 服务器消息`}
+                      aria-current="page"
+                      onClick={() => void openServerBuffer(server.config.id)}
+                    >
+                      <Server className="h-4 w-4 text-[var(--accent)]" />
+                    </button>
+                  </Tooltip>
+                ) : null}
+
+                {ordered.map((conversation) => {
+                  const active = !openServerBufferId && conversation.id === activeConversationId;
+                  const unread =
+                    conversation.unreadCount > 0 || conversation.mentionCount > 0;
+                  const statusText =
+                    conversation.mentionCount > 0
+                      ? ` · ${conversation.mentionCount} 次提及`
+                      : conversation.unreadCount > 0
+                        ? ` · ${conversation.unreadCount} 条未读`
+                        : "";
+                  return (
+                    <Tooltip
+                      key={conversation.id}
+                      side="right"
+                      label={`${conversation.name} · ${server.config.name}${statusText}`}
+                    >
+                      <button
+                        type="button"
+                        className="chrome-rail-tab"
+                        data-active={active}
+                        aria-label={`${conversation.name}（${server.config.name}）`}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => selectRow(conversation.id)}
+                      >
+                        <ChannelIcon conversation={conversation} size="md" />
+                        {unread ? (
+                          <span
+                            className={cn(
+                              "absolute right-1 top-1 h-2 w-2 rounded-full ring-2 ring-[var(--bg-sidebar)]",
+                              conversation.mentionCount > 0
+                                ? "bg-[var(--red-bright)]"
+                                : "bg-[var(--accent)]",
+                            )}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </button>
+                    </Tooltip>
+                  );
+                })}
+              </div>
+            );
+          })}
+
+          <Tooltip side="right" label="加入频道">
+            <button
+              type="button"
+              className="mt-1 grid h-8 w-8 place-items-center rounded-[9px] border border-dashed border-[var(--border)] text-[var(--text-tertiary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              aria-label="加入频道"
+              onClick={() => setJoinDialogOpen(true)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        </nav>
+
+        <div className="flex w-full flex-none flex-col items-center gap-1.5 border-t border-[var(--border-subtle)] py-2.5">
+          <Tooltip side="right" label="添加 IRC 网络">
+            <button
+              type="button"
+              className="ui-icon-button h-7 w-7"
+              aria-label="添加 IRC 网络"
+              onClick={() => openOnboarding(0)}
+            >
+              <Plus className="h-[14px] w-[14px]" />
+            </button>
+          </Tooltip>
+
+          <Tooltip
+            side="right"
+            label={
+              defaultProvider
+                ? `${defaultProvider.name} · ${defaultHealth?.message ?? "尚未测试"}`
+                : "配置翻译服务"
+            }
+          >
+            <button
+              type="button"
+              className="ui-icon-button relative h-7 w-7"
+              aria-label="翻译服务"
+              onClick={() => openSettings("providers")}
+            >
+              <Languages className="h-[14px] w-[14px]" />
+              <span
+                className={cn(
+                  "absolute bottom-[3px] right-[3px] h-1.5 w-1.5 rounded-full ring-2 ring-[var(--bg-sidebar)]",
+                  defaultHealth?.status === "ok"
+                    ? "bg-[var(--green-bright)]"
+                    : defaultHealth?.status === "error"
+                      ? "bg-[var(--red-bright)]"
+                      : "bg-[var(--orange-bright)]",
+                )}
+              />
+            </button>
+          </Tooltip>
+
+          <Tooltip side="right" label="偏好设置">
+            <button
+              type="button"
+              className="ui-icon-button h-7 w-7"
+              aria-label="偏好设置"
+              onClick={() => openSettings()}
+            >
+              <Settings2 className="h-[14px] w-[14px]" />
+            </button>
+          </Tooltip>
+
+          {activeServer && activeServer.config.nick ? (
+            <Tooltip
+              side="right"
+              label={`${activeServer.config.nick} · ${connectionLabel(activeServer.status.state)}`}
+            >
+              <button
+                type="button"
+                className="mt-0.5 rounded-full p-0.5 hover:ring-1 hover:ring-[var(--border)]"
+                aria-label={`当前昵称 ${activeServer.config.nick}，${connectionLabel(activeServer.status.state)}`}
+                onClick={() => openSettings("networks")}
+              >
+                <Avatar nick={activeServer.config.nick} size="sm" className="rounded-full" />
+              </button>
+            </Tooltip>
+          ) : null}
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside
       className="channel-sidebar"
       style={{ width, minWidth: width, maxWidth: width }}
-      aria-label="频道与私信"
+      data-collapsed="false"
+      aria-label="标签页与频道导航"
     >
       <div className="flex h-[calc(var(--pane-header-height)+1px)] flex-none items-center gap-2 border-b border-[var(--border-subtle)] px-2.5">
-        <span
-          className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[6px] bg-[var(--bg-elevated)] text-[9px] font-bold text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-          aria-hidden="true"
-        >
-          {activeServer ? serverInitials(activeServer.config.name).toLocaleUpperCase() : "IRC"}
-        </span>
+        <Tooltip label="缩略侧边栏 ⌘\" side="right">
+          <button
+            type="button"
+            className="chrome-collapse-btn"
+            data-testid="sidebar-toggle-collapse"
+            aria-label="缩略侧边栏"
+            aria-expanded={true}
+            onClick={toggleChannelSidebar}
+          >
+            <PanelLeftClose className="h-[15px] w-[15px]" />
+          </button>
+        </Tooltip>
+
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-            {activeServer?.config.name ?? "未连接"}
+          <div className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+            {activeServer?.config.name ?? "IRC 工作区"}
           </div>
-          <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-tertiary)]">
+          <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-tertiary)]">
             <span
               className={cn(
-                "h-1 w-1 rounded-full",
-                activeServer?.status.state === "connected"
-                  ? "bg-[var(--green-bright)]"
-                  : "bg-[var(--orange-bright)]",
+                "h-1.5 w-1.5 rounded-full",
+                connectedCount > 0 ? "bg-[var(--green-bright)]" : "bg-[var(--orange-bright)]",
               )}
             />
-            {activeServer?.status.state === "connected"
-              ? "已连接"
-              : activeServer?.status.state === "reconnecting"
-                ? "正在重连"
-                : "离线"}
-            {totalUnread > 0 ? <span>· {totalUnread} 条未读</span> : null}
+            <span>
+              {servers.length > 0 ? `${connectedCount}/${servers.length} 网络在线` : "未添加网络"}
+            </span>
           </div>
         </div>
+
         <Tooltip label="加入频道">
           <button
             type="button"
-            className="ui-icon-button h-6 w-6"
+            className="ui-icon-button h-7 w-7"
             aria-label="加入频道"
             onClick={() => setJoinDialogOpen(true)}
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
         </Tooltip>
-        <Tooltip label="网络设置">
-          <button
-            type="button"
-            className="ui-icon-button h-6 w-6"
-            aria-label="网络设置"
-            onClick={() => openSettings("networks")}
-          >
-            <MoreHorizontal className="h-3.5 w-3.5" />
-          </button>
-        </Tooltip>
       </div>
 
-      <div className="px-2.5 pb-2 pt-2.5">
-        <label className="relative block">
-          <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-tertiary)]" />
+      <div className="space-y-0.5 border-b border-[var(--border-subtle)] px-2 py-2">
+        <div className="chrome-quick-row">
+          <button
+            type="button"
+            className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
+            onClick={toggleAllNetworks}
+            title={allNetworksExpanded ? "收起所有网络分组" : "展开所有网络分组"}
+          >
+            <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+            <span className="truncate">网络分组</span>
+            <span className="ml-auto text-[11px] tabular-nums text-[var(--text-quaternary)]">
+              {servers.length}
+            </span>
+          </button>
+          <Tooltip label="添加 IRC 网络">
+            <button
+              type="button"
+              className="ui-icon-button h-5 w-5 shrink-0"
+              aria-label="添加 IRC 网络"
+              onClick={() => openOnboarding(0)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        </div>
+
+        <div className="chrome-quick-row">
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
           <input
-            className="field h-[30px] pl-7 pr-7 text-[13px]"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="筛选频道"
+            placeholder="频道搜索"
             aria-label="筛选频道与私信"
             onKeyDown={(event) => {
               if (isImeComposing(event)) return;
@@ -686,22 +1162,29 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           {query ? (
             <button
               type="button"
-              className="absolute right-1 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="ui-icon-button h-5 w-5 shrink-0"
               aria-label="清除筛选"
               onClick={() => setQuery("")}
             >
               <X className="h-3 w-3" />
             </button>
           ) : (
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-[var(--text-quaternary)]">
-              {serverConversations.length}
-            </span>
+            <button
+              type="button"
+              className="kbd shrink-0 text-[10px]"
+              aria-label="打开命令面板"
+              title="全局搜索与跳转 ⌘K"
+              onClick={() => setCommandPaletteOpen(true)}
+            >
+              ⌘K
+            </button>
           )}
-        </label>
+        </div>
       </div>
 
-      <div
-        className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3"
+      <nav
+        className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 py-2"
+        aria-label="IRC 网络与频道"
         onDragLeave={(event) => {
           const nextTarget = event.relatedTarget;
           if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) {
@@ -710,54 +1193,139 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           setDropTarget(null);
         }}
       >
-        {activeServerId ? <ServerBufferEntry serverId={activeServerId} /> : null}
+        {servers.length === 0 ? (
+          <div className="px-2 py-8 text-center text-[12.5px] leading-5 text-[var(--text-tertiary)]">
+            尚未配置 IRC 网络
+            <button
+              type="button"
+              className="ui-text-button mx-auto mt-3 flex"
+              data-variant="primary"
+              onClick={() => openOnboarding(0)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              添加 IRC 网络
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {servers.map((server) => {
+              const serverJoined = joinedByServer.get(server.config.id) ?? [];
+              const favorites = serverJoined.filter(
+                (conversation) =>
+                  conversation.kind === "channel" &&
+                  conversation.isFavorite &&
+                  matches(conversation),
+              );
+              const channels = serverJoined.filter(
+                (conversation) =>
+                  conversation.kind === "channel" &&
+                  !conversation.isFavorite &&
+                  matches(conversation),
+              );
+              const dms = serverJoined.filter(
+                (conversation) => conversation.kind === "dm" && matches(conversation),
+              );
+              const expanded = isNetworkExpanded(server.config.id);
 
-        {favorites.length > 0 ? (
-          <SidebarSection
-            title="收藏"
-            count={favorites.length}
-            open={normalizedQuery ? true : sections.favorites}
-            onToggle={() => toggleSection("favorites")}
-          >
-            {favorites.map((conversation) =>
-              renderConversation(conversation, "favorites"),
-            )}
-          </SidebarSection>
-        ) : null}
+              if (
+                normalizedQuery &&
+                favorites.length === 0 &&
+                channels.length === 0 &&
+                dms.length === 0
+              ) {
+                return null;
+              }
 
-        <SidebarSection
-          title="频道"
-          count={channels.length}
-          open={normalizedQuery ? true : sections.channels}
-          onToggle={() => toggleSection("channels")}
-        >
-          {channels.length > 0 ? (
-            channels.map((conversation) =>
-              renderConversation(conversation, "channels"),
-            )
-          ) : (
-            <div className="px-2 py-3 text-[11.5px] text-[var(--text-tertiary)]">
-              {normalizedQuery ? "没有匹配的频道" : "尚未加入其他频道"}
-            </div>
-          )}
-        </SidebarSection>
+              const renderConversation = (
+                conversation: Conversation,
+                group: SectionKey,
+                groupConversations: Conversation[],
+              ) => (
+                <ChannelRow
+                  key={`${group}-${conversation.id}`}
+                  conversation={conversation}
+                  group={group}
+                  active={!openServerBufferId && conversation.id === activeConversationId}
+                  onMove={moveHandlers(conversation, serverJoined, groupConversations)}
+                  dragState={dragState}
+                  dropTarget={dropTarget}
+                  onSelect={selectRow}
+                  onDragStart={handleDragStart}
+                  onDragOver={handleDragOver}
+                  onDrop={(event, target, targetGroup) =>
+                    handleDrop(event, target, targetGroup, serverJoined, groupConversations)
+                  }
+                  onDragEnd={resetDrag}
+                />
+              );
 
-        <SidebarSection
-          title="私信"
-          count={dms.length}
-          open={normalizedQuery ? true : sections.dms}
-          onToggle={() => toggleSection("dms")}
-        >
-          {dms.length > 0 ? (
-            dms.map((conversation) => renderConversation(conversation, "dms"))
-          ) : (
-            <div className="px-2 py-3 text-[11.5px] text-[var(--text-tertiary)]">
-              {normalizedQuery ? "没有匹配的私信" : "暂无私信"}
-            </div>
-          )}
-        </SidebarSection>
+              return (
+                <section key={server.config.id} className="space-y-0.5">
+                  <NetworkGroupHeader
+                    server={server}
+                    expanded={expanded}
+                    collapsedCount={serverJoined.length}
+                    onToggle={() => toggleNetworkGroup(server.config.id)}
+                    onOpenBuffer={() => void openServerBuffer(server.config.id)}
+                    onJoin={() => setJoinDialogOpen(true, server.config.id)}
+                    onOpenSettings={() => openSettings("networks")}
+                  />
 
-        {normalizedQuery && totalVisible === 0 ? (
+                  {expanded ? (
+                    <div className="space-y-0.5 pl-1.5">
+                      {!normalizedQuery ? <ServerBufferEntry serverId={server.config.id} /> : null}
+
+                      {favorites.length > 0 ? (
+                        <SidebarSubsection
+                          title="收藏"
+                          count={favorites.length}
+                          open={normalizedQuery ? true : sections.favorites}
+                          onToggle={() => toggleSection("favorites")}
+                        >
+                          {favorites.map((conversation) =>
+                            renderConversation(conversation, "favorites", favorites),
+                          )}
+                        </SidebarSubsection>
+                      ) : null}
+
+                      <div className="space-y-px">
+                        {channels.map((conversation) =>
+                          renderConversation(conversation, "channels", channels),
+                        )}
+                      </div>
+
+                      {dms.length > 0 ? (
+                        <SidebarSubsection
+                          title="私信"
+                          count={dms.length}
+                          open={normalizedQuery ? true : sections.dms}
+                          onToggle={() => toggleSection("dms")}
+                        >
+                          {dms.map((conversation) =>
+                            renderConversation(conversation, "dms", dms),
+                          )}
+                        </SidebarSubsection>
+                      ) : null}
+
+                      {!normalizedQuery && serverJoined.length === 0 ? (
+                        <button
+                          type="button"
+                          className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-[11.5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+                          onClick={() => setJoinDialogOpen(true, server.config.id)}
+                        >
+                          <Plus className="h-3 w-3" />
+                          加入 {server.config.name} 频道…
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </section>
+              );
+            })}
+          </div>
+        )}
+
+        {normalizedQuery && totalMatching === 0 ? (
           <div className="px-3 py-10 text-center text-[12.5px] leading-5 text-[var(--text-tertiary)]">
             没有找到 “{query}”
             <br />
@@ -765,31 +1333,77 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           </div>
         ) : null}
 
+        {servers.length > 0 ? (
+          <button
+            type="button"
+            className="mt-3 flex h-8 w-full items-center gap-2 rounded-lg px-2 text-[12.5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+            onClick={() => setJoinDialogOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            加入频道…
+            <span className="ml-auto font-mono text-[10.5px] text-[var(--text-quaternary)]">
+              {totalJoined} 个活跃
+            </span>
+          </button>
+        ) : null}
+      </nav>
+
+      <div className="flex h-[38px] flex-none items-center gap-1.5 border-t border-[var(--border-subtle)] px-2 text-[11px] text-[var(--text-tertiary)]">
         <button
           type="button"
-          className="mt-3 flex h-8 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
-          onClick={() => setJoinDialogOpen(true)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 py-1 text-left hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          aria-label="当前账号与网络设置"
+          onClick={() => openSettings("networks")}
         >
-          <Plus className="h-3 w-3" />
-          加入频道…
-          <span className="ml-auto font-mono text-[10.5px] text-[var(--text-quaternary)]">
-            /join
+          {activeServer?.config.nick ? (
+            <Avatar nick={activeServer.config.nick} size="xs" className="rounded-full" />
+          ) : (
+            <Server className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="min-w-0 flex-1 truncate">
+            {activeServer
+              ? `${activeServer.config.nick || "—"}@${activeServer.config.host || "—"}`
+              : "未选择网络"}
           </span>
         </button>
-      </div>
 
-      <div className="flex h-[34px] flex-none items-center gap-1.5 border-t border-[var(--border-subtle)] px-2.5 text-[10.5px] text-[var(--text-tertiary)]">
-        <MessageSquare className="h-3 w-3" />
-        <span className="truncate">
-          {activeServer
-            ? `${activeServer.config.nick || "—"}@${activeServer.config.host || "—"}`
-            : "未选择网络"}
-        </span>
-        {activeServer ? (
-          <span className="ml-auto shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 font-medium text-[var(--text-tertiary)]">
-            {connectionLabel(activeServer.status.state)}
-          </span>
-        ) : null}
+        <Tooltip
+          label={
+            defaultProvider
+              ? `${defaultProvider.name} · ${defaultHealth?.message ?? "尚未测试"}`
+              : "配置翻译服务"
+          }
+        >
+          <button
+            type="button"
+            className="ui-icon-button relative h-7 w-7"
+            aria-label="翻译服务"
+            onClick={() => openSettings("providers")}
+          >
+            <Languages className="h-[13.5px] w-[13.5px]" />
+            <span
+              className={cn(
+                "absolute bottom-[3px] right-[3px] h-1.5 w-1.5 rounded-full ring-2 ring-[var(--bg-sidebar)]",
+                defaultHealth?.status === "ok"
+                  ? "bg-[var(--green-bright)]"
+                  : defaultHealth?.status === "error"
+                    ? "bg-[var(--red-bright)]"
+                    : "bg-[var(--orange-bright)]",
+              )}
+            />
+          </button>
+        </Tooltip>
+
+        <Tooltip label="偏好设置">
+          <button
+            type="button"
+            className="ui-icon-button h-7 w-7"
+            aria-label="偏好设置"
+            onClick={() => openSettings()}
+          >
+            <Settings2 className="h-[13.5px] w-[13.5px]" />
+          </button>
+        </Tooltip>
       </div>
     </aside>
   );

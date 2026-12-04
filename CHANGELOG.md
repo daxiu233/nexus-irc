@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Unified the left navigation into a Chrome vertical-tabs style sidebar with expandable collapsible network groups, deterministic channel monograms, a `52px` collapsed icon rail, `⌘\` / `⌘B` / Command Palette toggling, and cross-window settings sync.
+
 ## 0.1.0
 
 - Initial native macOS Tauri 2 application shell.

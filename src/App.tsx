@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { ChannelSidebar } from "@/components/layout/channel-sidebar";
 import { MemberPanel } from "@/components/layout/member-panel";
-import { NetworkRail } from "@/components/layout/network-rail";
 import { SidebarResizer } from "@/components/layout/sidebar-resizer";
 import { TitleBar } from "@/components/layout/title-bar";
 import { ChatWorkspace } from "@/components/chat/chat-workspace";
@@ -22,6 +21,8 @@ import { useSettingsSync } from "@/hooks/use-settings-sync";
 import { useFocusRead } from "@/hooks/use-focus-read";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
+
+const COLLAPSED_SIDEBAR_WIDTH = 52;
 
 export default function App() {
   const channelWidth = useAppStore((state) => state.channelWidth);
@@ -73,25 +74,26 @@ export default function App() {
         <TitleBar />
 
         <div className="app-body">
-          <NetworkRail />
-
-          {channelSidebarVisible ? (
-            <div
-              className="relative flex-none"
-              style={{ width: channelWidth }}
-              data-testid="channel-sidebar-shell"
-            >
-              <ChannelSidebar width={channelWidth} />
+          <div
+            className="sidebar-shell relative flex-none"
+            style={{
+              width: channelSidebarVisible ? channelWidth : COLLAPSED_SIDEBAR_WIDTH,
+            }}
+            data-collapsed={!channelSidebarVisible}
+            data-testid="channel-sidebar-shell"
+          >
+            <ChannelSidebar width={channelWidth} collapsed={!channelSidebarVisible} />
+            {channelSidebarVisible ? (
               <SidebarResizer
                 side="right"
                 label="调整频道侧边栏宽度"
                 value={channelWidth}
-                min={208}
+                min={212}
                 max={360}
                 onResize={setChannelWidth}
               />
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
           {serverBufferId ? <ServerBufferView serverId={serverBufferId} /> : <ChatWorkspace />}
 

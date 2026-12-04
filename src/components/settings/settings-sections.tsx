@@ -238,13 +238,13 @@ export function AppearanceSettings() {
 
       <SettingsGroup title="布局">
         <SettingsRow
-          label="显示频道侧边栏"
-          description="隐藏后仍可通过 ⌘K 或快捷键切换频道。"
+          label="展开侧边栏"
+          description="关闭后缩略为 Chrome 风格单列图标条，也可点击左上角按钮或按 ⌘B / ⌘\ 切换。"
           control={
             <Switch
               checked={channelSidebarVisible}
               onCheckedChange={setChannelSidebarVisible}
-              label="显示频道侧边栏"
+              label="展开侧边栏"
             />
           }
         />

@@ -17,6 +17,10 @@ export const WORKSPACE_RELOAD_EVENT = "workspace://reload";
 export const SYNCED_APP_KEYS = [
   "theme",
   "density",
+  "channelWidth",
+  "memberWidth",
+  "memberPanelVisible",
+  "channelSidebarVisible",
   "showSystemMessages",
   "sendOnEnter",
   "notificationsEnabled",

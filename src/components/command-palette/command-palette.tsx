@@ -11,6 +11,8 @@ import {
   MessageSquare,
   Moon,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   Server,
@@ -84,6 +86,8 @@ export function CommandPalette() {
   const openOnboarding = useAppStore((state) => state.openOnboarding);
   const setJoinDialogOpen = useAppStore((state) => state.setJoinDialogOpen);
   const toggleTheme = useAppStore((state) => state.toggleTheme);
+  const channelSidebarVisible = useAppStore((state) => state.channelSidebarVisible);
+  const toggleChannelSidebar = useAppStore((state) => state.toggleChannelSidebar);
   const theme = useAppStore((state) => state.theme);
   const requestConversationSearch = useAppStore((state) => state.requestConversationSearch);
   const conversations = useChatStore((state) => state.conversations);
@@ -287,6 +291,19 @@ export function CommandPalette() {
                 <Settings2 className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
                 打开设置
                 <span className="command-hint">⌘,</span>
+              </Command.Item>
+              <Command.Item
+                value="展开 缩略 折叠 侧边栏 toggle sidebar collapse expand"
+                className="command-item"
+                onSelect={() => run(toggleChannelSidebar)}
+              >
+                {channelSidebarVisible ? (
+                  <PanelLeftClose className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+                ) : (
+                  <PanelLeftOpen className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+                )}
+                {channelSidebarVisible ? "缩略侧边栏" : "展开侧边栏"}
+                <span className="command-hint">⌘\</span>
               </Command.Item>
               <Command.Item
                 value="切换主题 dark mode light appearance"

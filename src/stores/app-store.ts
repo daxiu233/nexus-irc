@@ -69,6 +69,7 @@ interface AppState {
   onboardingOpen: boolean;
   onboardingStep: number;
   joinDialogOpen: boolean;
+  joinDialogServerId: string | null;
   toasts: Toast[];
   composerInsertion: { id: number; conversationId: string; text: string } | null;
   conversationSearchRequest: { id: number; conversationId: string; query: string } | null;
@@ -79,6 +80,7 @@ interface AppState {
   setMemberWidth: (width: number) => void;
   setMemberPanelVisible: (visible: boolean) => void;
   setChannelSidebarVisible: (visible: boolean) => void;
+  toggleChannelSidebar: () => void;
   setShowSystemMessages: (visible: boolean) => void;
   setSendOnEnter: (enabled: boolean) => void;
   setNotificationsEnabled: (enabled: boolean) => void;
@@ -105,7 +107,7 @@ interface AppState {
   closeOnboarding: () => void;
   setOnboardingStep: (step: number) => void;
   completeOnboarding: () => void;
-  setJoinDialogOpen: (open: boolean) => void;
+  setJoinDialogOpen: (open: boolean, serverId?: string | null) => void;
   pushToast: (message: string, tone?: Toast["tone"]) => void;
   dismissToast: (id: number) => void;
   insertIntoComposer: (conversationId: string, text: string) => void;
@@ -189,7 +191,7 @@ const storedLayout = readLayout();
 export const useAppStore = create<AppState>()((set, get) => ({
   theme: readTheme(),
   density: "comfortable",
-  channelWidth: storedLayout.channelWidth ?? 264,
+  channelWidth: storedLayout.channelWidth ?? 252,
   memberWidth: storedLayout.memberWidth ?? 244,
   memberPanelVisible: storedLayout.memberPanelVisible ?? true,
   channelSidebarVisible: storedLayout.channelSidebarVisible ?? true,
@@ -214,6 +216,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   onboardingOpen: false,
   onboardingStep: 0,
   joinDialogOpen: false,
+  joinDialogServerId: null,
   toasts: [],
   composerInsertion: null,
   conversationSearchRequest: null,
@@ -279,6 +282,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       memberPanelVisible: get().memberPanelVisible,
       channelSidebarVisible,
     });
+  },
+
+  toggleChannelSidebar: () => {
+    get().setChannelSidebarVisible(!get().channelSidebarVisible);
   },
 
   setShowSystemMessages: (showSystemMessages) => {
@@ -374,6 +381,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set({
       theme: readTheme(),
       shortcuts: readShortcuts(),
+      channelWidth: layout.channelWidth ?? state.channelWidth,
+      memberWidth: layout.memberWidth ?? state.memberWidth,
+      memberPanelVisible: layout.memberPanelVisible ?? state.memberPanelVisible,
+      channelSidebarVisible: layout.channelSidebarVisible ?? state.channelSidebarVisible,
       showSystemMessages: layout.showSystemMessages ?? state.showSystemMessages,
       sendOnEnter: layout.sendOnEnter ?? state.sendOnEnter,
       notificationsEnabled: layout.notificationsEnabled ?? state.notificationsEnabled,
@@ -457,7 +468,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
     syncPreference("onboardingCompleted", true);
   },
 
-  setJoinDialogOpen: (joinDialogOpen) => set({ joinDialogOpen }),
+  setJoinDialogOpen: (joinDialogOpen, serverId) =>
+    set({
+      joinDialogOpen,
+      joinDialogServerId: joinDialogOpen ? (serverId ?? null) : null,
+    }),
 
   pushToast: (message, tone = "default") => {
     const toast: Toast = { id: nextToastId++, message, tone };
