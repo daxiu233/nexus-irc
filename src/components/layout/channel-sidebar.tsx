@@ -30,6 +30,38 @@ interface ChannelSidebarProps {
 }
 
 type SectionKey = "favorites" | "channels" | "dms";
+
+const SECTIONS_KEY = "nexus.sidebar.sections.v1";
+const DEFAULT_SECTIONS: Record<SectionKey, boolean> = {
+  favorites: true,
+  channels: true,
+  dms: true,
+};
+
+/** Expanded/collapsed state of the sidebar groups, remembered across launches. */
+export function readSections(): Record<SectionKey, boolean> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SECTIONS_KEY) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    const sections = { ...DEFAULT_SECTIONS };
+    for (const key of Object.keys(sections) as SectionKey[]) {
+      if (typeof parsed[key] === "boolean") sections[key] = parsed[key] as boolean;
+    }
+    return sections;
+  } catch {
+    return { ...DEFAULT_SECTIONS };
+  }
+}
+
+function writeSections(sections: Record<SectionKey, boolean>): void {
+  try {
+    window.localStorage.setItem(SECTIONS_KEY, JSON.stringify(sections));
+  } catch {
+    // Remembering collapsed groups is a convenience only.
+  }
+}
 type DropPosition = "before" | "after";
 
 interface DragState {
@@ -293,11 +325,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const suppressSelection = useRef(false);
-  const [sections, setSections] = useState<Record<SectionKey, boolean>>({
-    favorites: true,
-    channels: true,
-    dms: true,
-  });
+  const [sections, setSections] = useState<Record<SectionKey, boolean>>(readSections);
 
   const activeServer = servers.find((server) => server.config.id === activeServerId);
   const serverConversations = useMemo(
@@ -339,7 +367,11 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   );
 
   const toggleSection = (section: SectionKey) => {
-    setSections((current) => ({ ...current, [section]: !current[section] }));
+    setSections((current) => {
+      const next = { ...current, [section]: !current[section] };
+      writeSections(next);
+      return next;
+    });
   };
 
   const resetDrag = () => {
