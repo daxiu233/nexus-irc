@@ -225,11 +225,14 @@ export function CommandPalette() {
             </Command.Group>
 
             {hits.length > 0 ? (
-              <Command.Group heading="消息">
+              // Backend search already matched these (including on the
+              // translation), so cmdk must not re-filter them by original text.
+              <Command.Group heading="消息" forceMount>
                 {hits.slice(0, 8).map((hit) => (
                   <Command.Item
                     key={`${hit.message.id}-${hit.conversationName}`}
-                    value={`${hit.message.content} ${hit.conversationName} ${hit.serverName}`}
+                    forceMount
+                    value={`message:${hit.message.id}`}
                     className="command-item items-start py-1.5"
                     onSelect={() =>
                       run(() => {
