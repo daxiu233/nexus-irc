@@ -31,6 +31,12 @@ interface MembersEvent {
   members: Member[];
 }
 
+interface MembersDeltaEvent {
+  conversationId: string;
+  upserted: Member[];
+  removed: string[];
+}
+
 type Registration = () => Promise<UnlistenFn>;
 
 /** Upper bound for events queued while bootstrap is in flight (or failed). */
@@ -138,6 +144,18 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
               .getState()
               .updateMembers(payload.conversationId, payload.members),
           ),
+        ),
+      () =>
+        listen<MembersDeltaEvent>("irc://members-delta", ({ payload }) =>
+          run(() =>
+            useChatStore
+              .getState()
+              .applyMemberDelta(payload.conversationId, payload.upserted, payload.removed),
+          ),
+        ),
+      () =>
+        listen("irc://members-resync", () =>
+          run(() => void useChatStore.getState().resyncMembers()),
         ),
       () =>
         listen<ProviderHealth>("translation://provider-health", ({ payload }) =>

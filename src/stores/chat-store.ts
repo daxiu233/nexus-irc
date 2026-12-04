@@ -4,6 +4,7 @@ import { useAppStore } from "@/stores/app-store";
 import { mergeMessageSegments } from "@/lib/message-segments";
 import { parseSlashCommand } from "@/lib/commands";
 import { ircLower, isMentioned } from "@/lib/irc";
+import { applyMemberDelta as applyMemberDeltaToList } from "@/lib/members";
 
 export { ircLower };
 import type {
@@ -70,6 +71,8 @@ interface ChatState {
   updateTranslation: (messageId: string, translation: TranslationView) => void;
   upsertConversation: (conversation: Conversation) => void;
   updateMembers: (conversationId: string, members: Member[]) => void;
+  applyMemberDelta: (conversationId: string, upserted: Member[], removed: string[]) => void;
+  resyncMembers: () => Promise<void>;
   updateProviderHealth: (health: ProviderHealth) => void;
   addServer: (server: ServerView) => void;
   updateConversationSettings: (
@@ -1038,6 +1041,34 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         [conversationId]: members,
       },
     }));
+  },
+
+  applyMemberDelta: (conversationId, upserted, removed) => {
+    set((state) => {
+      const current = state.membersByConversation[conversationId];
+      // Not loaded yet: the full list is fetched when the channel is opened.
+      if (!current) return {};
+      return {
+        membersByConversation: {
+          ...state.membersByConversation,
+          [conversationId]: applyMemberDeltaToList(current, upserted, removed),
+        },
+      };
+    });
+  },
+
+  resyncMembers: async () => {
+    const ids = Object.keys(get().membersByConversation);
+    await Promise.all(
+      ids.map(async (conversationId) => {
+        try {
+          const members = await api.listMembers(conversationId);
+          get().updateMembers(conversationId, members);
+        } catch {
+          // Keep the current list; the next delta or selection refreshes it.
+        }
+      }),
+    );
   },
 
   updateProviderHealth: (health) => {

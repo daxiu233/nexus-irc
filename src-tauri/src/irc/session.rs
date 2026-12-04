@@ -1947,8 +1947,12 @@ impl SessionRuntime {
         self.members
             .entry(conversation.id.clone())
             .or_default()
-            .upsert(member);
-        self.publish_members(&conversation);
+            .upsert(member.clone());
+        if is_self {
+            self.publish_members(&conversation);
+        } else {
+            self.publish_member_delta(&conversation, vec![member], Vec::new());
+        }
 
         let content = account
             .as_deref()
@@ -1997,7 +2001,11 @@ impl SessionRuntime {
         if let Some(list) = self.members.get_mut(&conversation.id) {
             list.remove(&nick_key);
         }
-        self.publish_members(&conversation);
+        if is_self {
+            self.publish_members(&conversation);
+        } else {
+            self.publish_member_delta(&conversation, Vec::new(), vec![nick_key.clone()]);
+        }
 
         let chat_message = self.build_message(
             Some(conversation.id),
@@ -2053,7 +2061,7 @@ impl SessionRuntime {
             if is_self {
                 self.ensure_channel(ctx, &conversation.name, false);
             }
-            self.publish_members(&conversation);
+            self.publish_member_delta(&conversation, Vec::new(), vec![nick_key.clone()]);
             let chat_message = self.build_message(
                 Some(conversation_id),
                 Some(&sender),
@@ -2105,14 +2113,24 @@ impl SessionRuntime {
             let Some(conversation) = self.conversations.get(&conversation_id).cloned() else {
                 continue;
             };
+            let mut renamed = None;
             if let Some(list) = self.members.get_mut(&conversation_id) {
                 if let Some(mut member) = list.remove(&old_key) {
                     member.nick = new_nick.to_string();
                     member.nick_key = new_key.clone();
-                    list.upsert(member);
+                    list.upsert(member.clone());
+                    renamed = Some(member);
                 }
             }
-            self.publish_members(&conversation);
+            if let Some(member) = renamed {
+                // Same key on a case-only rename: the upsert replaces it.
+                let removed = if old_key == new_key {
+                    Vec::new()
+                } else {
+                    vec![old_key.clone()]
+                };
+                self.publish_member_delta(&conversation, vec![member], removed);
+            }
             let chat_message = self.build_message(
                 Some(conversation_id),
                 Some(&sender),
@@ -2164,7 +2182,7 @@ impl SessionRuntime {
         let mut descriptions = Vec::new();
         let changed = {
             let list = self.members.entry(conversation.id.clone()).or_default();
-            let mut changed = false;
+            let mut changed: Vec<Member> = Vec::new();
             for mode in modes {
                 let (inner, argument, adding) = match mode {
                     Mode::Plus(inner, argument) => (inner, argument.as_deref(), true),
@@ -2175,11 +2193,12 @@ impl SessionRuntime {
                 let mode_char = flag.chars().next().unwrap_or('?');
                 if ctx.isupport.prefix_for_mode(mode_char).is_some() {
                     if let Some(nick) = argument {
-                        if list
-                            .apply_mode(&ctx.isupport, nick, mode_char, adding)
-                            .is_some()
+                        if let Some(member) =
+                            list.apply_mode(&ctx.isupport, nick, mode_char, adding)
                         {
-                            changed = true;
+                            let member = member.clone();
+                            changed.retain(|existing| existing.nick_key != member.nick_key);
+                            changed.push(member);
                         }
                     }
                 }
@@ -2195,8 +2214,8 @@ impl SessionRuntime {
             changed
         };
 
-        if changed {
-            self.publish_members(&conversation);
+        if !changed.is_empty() {
+            self.publish_member_delta(&conversation, changed, Vec::new());
         }
         let chat_message = self.build_message(
             Some(conversation.id),
@@ -2270,8 +2289,10 @@ impl SessionRuntime {
             self.ensure_channel(ctx, channel, false);
             self.members
                 .insert(conversation.id.clone(), MemberList::default());
+            self.publish_members(&conversation);
+        } else {
+            self.publish_member_delta(&conversation, Vec::new(), vec![target_key.clone()]);
         }
-        self.publish_members(&conversation);
         let content = reason
             .map(|reason| format!("{target} ({reason})"))
             .unwrap_or_else(|| target.to_string());
@@ -2324,14 +2345,20 @@ impl SessionRuntime {
             .map(|conversation| conversation.id.clone())
             .collect::<Vec<_>>();
         for conversation_id in conversation_ids {
+            let mut updated = None;
             if let Some(list) = self.members.get_mut(&conversation_id) {
                 if let Some(mut member) = list.get(&nick_key).cloned() {
-                    member.away = Some(away);
-                    list.upsert(member);
+                    if member.away != Some(away) {
+                        member.away = Some(away);
+                        list.upsert(member.clone());
+                        updated = Some(member);
+                    }
                 }
             }
-            if let Some(conversation) = self.conversations.get(&conversation_id).cloned() {
-                self.publish_members(&conversation);
+            if let (Some(member), Some(conversation)) =
+                (updated, self.conversations.get(&conversation_id).cloned())
+            {
+                self.publish_member_delta(&conversation, vec![member], Vec::new());
             }
         }
     }
@@ -2530,6 +2557,31 @@ impl SessionRuntime {
         self.pending_members.set(conversation.id.clone(), members);
     }
 
+    /// Sends only what changed to the UI; persistence still gets the full
+    /// (coalesced) snapshot.
+    fn publish_member_delta(
+        &self,
+        conversation: &Conversation,
+        upserted: Vec<Member>,
+        removed: Vec<String>,
+    ) {
+        if conversation.kind != ConversationKind::Channel
+            || (upserted.is_empty() && removed.is_empty())
+        {
+            return;
+        }
+        let Some(list) = self.members.get(&conversation.id) else {
+            return;
+        };
+        self.events.emit(AppEvent::MembersDelta {
+            conversation_id: conversation.id.clone(),
+            upserted,
+            removed,
+        });
+        self.pending_members
+            .set(conversation.id.clone(), list.sorted());
+    }
+
     fn clear_all_members(&mut self) {
         let channels = self
             .conversations
@@ -2585,11 +2637,11 @@ impl SessionRuntime {
                 if let Some(mut member) = list.get(&nick_key).cloned() {
                     if member.account != account {
                         member.account = account.clone();
-                        list.upsert(member);
+                        list.upsert(member.clone());
                         if let Some(conversation) =
                             self.conversations.get(&conversation_id).cloned()
                         {
-                            self.publish_members(&conversation);
+                            self.publish_member_delta(&conversation, vec![member], Vec::new());
                         }
                     }
                 }

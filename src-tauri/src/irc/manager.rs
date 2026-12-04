@@ -1069,4 +1069,136 @@ mod tests {
         proxy_task.abort();
         mock_task.abort();
     }
+
+    #[tokio::test]
+    async fn message_persisted_event_fires_only_after_the_row_is_stored() {
+        let (_directory, storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        inject
+            .send(":alice!a@h PRIVMSG #test :translate me".to_string())
+            .expect("inject privmsg");
+        let persisted = timeout(Duration::from_secs(5), async {
+            loop {
+                match event_rx.recv().await {
+                    Ok(AppEvent::MessagePersisted { message })
+                        if message.content == "translate me" =>
+                    {
+                        return message;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("MessagePersisted emitted");
+        // The translation listener reacts to this event, so the row must
+        // already be readable when it arrives.
+        assert!(
+            storage
+                .get_message(&persisted.id)
+                .await
+                .expect("read message")
+                .is_some()
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    async fn next_member_event(
+        receiver: &mut broadcast::Receiver<AppEvent>,
+        duration: Duration,
+    ) -> AppEvent {
+        timeout(duration, async {
+            loop {
+                match receiver.recv().await {
+                    Ok(event @ AppEvent::MembersDelta { .. })
+                    | Ok(event @ AppEvent::MembersUpdated { .. }) => return event,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("member event")
+    }
+
+    fn expect_delta(event: AppEvent) -> (Vec<(String, String)>, Vec<String>) {
+        match event {
+            AppEvent::MembersDelta {
+                upserted, removed, ..
+            } => (
+                upserted
+                    .into_iter()
+                    .map(|member| (member.nick, member.prefix))
+                    .collect(),
+                removed,
+            ),
+            other => panic!("expected a member delta, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn member_changes_are_sent_as_deltas() {
+        let (_directory, _storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        for line in [
+            ":tester!u@h JOIN #test",
+            ":mock 353 tester = #test :@tester bob",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(wait_for_members(&mut event_rx, &["bob", "tester"], Duration::from_secs(5)).await);
+
+        let wait = Duration::from_secs(5);
+        inject
+            .send(":alice!a@h JOIN #test".to_string())
+            .expect("join");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (vec![("alice".to_string(), String::new())], Vec::new())
+        );
+
+        inject
+            .send(":alice!a@h NICK alicia".to_string())
+            .expect("nick");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (
+                vec![("alicia".to_string(), String::new())],
+                vec!["alice".to_string()]
+            )
+        );
+
+        inject
+            .send(":tester!u@h MODE #test +o alicia".to_string())
+            .expect("mode");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (vec![("alicia".to_string(), "@".to_string())], Vec::new())
+        );
+
+        inject
+            .send(":alicia!a@h PART #test :bye".to_string())
+            .expect("part");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (Vec::new(), vec!["alicia".to_string()])
+        );
+
+        inject
+            .send(":bob!b@h QUIT :gone".to_string())
+            .expect("quit");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, wait).await),
+            (Vec::new(), vec!["bob".to_string()])
+        );
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
 }
