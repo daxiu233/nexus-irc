@@ -638,7 +638,7 @@ export function Composer({ conversation }: ComposerProps) {
           className="composer-textarea"
           value={text}
           rows={1}
-          placeholder={`发送消息到 ${conversation.name}…`}
+          placeholder={`发送消息到 ${conversation.name}… 输入 / 查看命令`}
           aria-label={`发送消息到 ${conversation.name}`}
           spellCheck={false}
           onChange={(event) => handleChange(event.target.value)}
@@ -687,27 +687,6 @@ export function Composer({ conversation }: ComposerProps) {
           >
             <Sparkles className="h-3 w-3" />
             翻译预览
-          </button>
-
-          <button
-            type="button"
-            className="composer-tool font-mono"
-            onClick={() => {
-              const element = textareaRef.current;
-              const position = element?.selectionStart ?? text.length;
-              if (text.startsWith("/")) {
-                element?.focus();
-                return;
-              }
-              const next = `${text.slice(0, position)}/${text.slice(position)}`;
-              setText(next);
-              const nextCaret = position + 1;
-              setCaret(nextCaret);
-              pendingCaretRef.current = nextCaret;
-            }}
-            title="输入 IRC 命令"
-          >
-            /
           </button>
 
           {byteLength > 380 ? (
