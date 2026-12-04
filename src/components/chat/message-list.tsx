@@ -370,6 +370,13 @@ export function MessageList({
         ) : null}
       </div>
 
+      {/* Soft fade under the header so a half-scrolled message does not
+          look clipped by the topic bar. */}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-gradient-to-b from-[var(--bg-main)] to-transparent"
+        aria-hidden="true"
+      />
+
       {/* Floating overlay outside the scroll container: a sticky element
           inside it added ~40px before the virtual rows that the virtualizer
           did not know about, offsetting scrollToIndex and the unread jump. */}
