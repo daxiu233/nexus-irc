@@ -99,4 +99,28 @@ describe("MessageItem", () => {
 
     retranslate.mockRestore();
   });
+
+  it("exposes the hover-mode translation to screen readers", () => {
+    render(
+      <TooltipProvider>
+        <MessageItem
+          message={message({
+            status: "success",
+            content: "你好",
+            providerId: null,
+            providerName: null,
+            sourceLang: "en",
+            targetLang: "zh-CN",
+            error: null,
+            model: null,
+          })}
+          conversation={{ ...conversation, displayMode: "hover" }}
+          grouped={false}
+          ownNick="shimeng"
+          onQuote={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText("译文：你好")).toHaveClass("sr-only");
+  });
 });

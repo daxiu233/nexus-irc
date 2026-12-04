@@ -73,6 +73,18 @@ describe("buildMessageItems", () => {
     expect(items.at(-1)).toMatchObject({ type: "message", grouped: false });
   });
 
+  it("starts a new system group after a gap of more than ten minutes", () => {
+    const items = buildMessageItems([
+      message({ id: "j1", content: "joined", kind: "join", timestamp: base }),
+      message({ id: "j2", content: "joined", kind: "join", timestamp: base + 9 * 60_000 }),
+      message({ id: "j3", content: "joined", kind: "join", timestamp: base + 30 * 60_000 }),
+    ]);
+    const groups = items.filter((item) => item.type === "system");
+    expect(groups.map((group) => (group.type === "system" ? group.messages.length : 0))).toEqual([
+      2, 1,
+    ]);
+  });
+
   it("matches original and translated text for channel search", () => {
     const entry = message({
       id: "search-1",

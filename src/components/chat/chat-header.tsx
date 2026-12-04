@@ -145,7 +145,7 @@ export function ChatHeader({
             <button
               type="button"
               className="ui-icon-button gap-1"
-              data-active={memberPanelVisible}
+              /* No accent fill: the visible member panel already shows the state. */
               aria-label={memberPanelVisible ? "隐藏成员列表" : "显示成员列表"}
               aria-pressed={memberPanelVisible}
               onClick={() => setMemberPanelVisible(!memberPanelVisible)}

@@ -654,6 +654,29 @@
     border-left-color: var(--red-bright);
   }
 
+  .translation-meta {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--text-tertiary);
+    font-size: 11px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+
+  .message-row:hover .translation-meta,
+  .message-row:focus-within .translation-meta {
+    opacity: 1;
+  }
+
   .hover-translation {
     position: absolute;
     top: calc(100% - 2px);

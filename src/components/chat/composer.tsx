@@ -88,6 +88,17 @@ export function Composer({ conversation }: ComposerProps) {
   const composingRef = useRef(false);
   const pendingCaretRef = useRef<number | null>(null);
   const insertionIdRef = useRef<number | null>(null);
+  // Monotonic id of the latest translation preview request. Results from an
+  // older request (re-translate clicked twice, language switched, preview
+  // closed, composer unmounted) are dropped instead of overwriting state.
+  const previewRequestRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      previewRequestRef.current += 1;
+    },
+    [],
+  );
 
   const slashQuery = getSlashCommandQuery(text, caret);
   const commandMatches = useMemo(
@@ -113,9 +124,23 @@ export function Composer({ conversation }: ComposerProps) {
   }, [resizeTextarea, text]);
 
   // Persist the draft per conversation so switching channels never loses it.
+  const storedDraft = useComposerStore((state) => state.drafts[conversation.id] ?? "");
+  const syncedDraftRef = useRef(text);
   useEffect(() => {
+    syncedDraftRef.current = text;
     setDraft(conversation.id, text);
   }, [conversation.id, setDraft, text]);
+
+  // Follow drafts changed outside this composer, e.g. a send that started in
+  // a temporary DM clearing the draft after the real DM replaced it.
+  useEffect(() => {
+    if (storedDraft === syncedDraftRef.current) return;
+    // This conversation was replaced (its draft moved to the real DM); this
+    // composer is about to unmount, so do not mirror the now-empty slot.
+    if (useComposerStore.getState().aliases[conversation.id]) return;
+    syncedDraftRef.current = storedDraft;
+    setText(storedDraft);
+  }, [conversation.id, storedDraft]);
 
   useEffect(() => {
     if (pendingCaretRef.current === null) return;
@@ -154,6 +179,7 @@ export function Composer({ conversation }: ComposerProps) {
   }, [clearComposerInsertion, conversation.id, insertion]);
 
   const closePreview = useCallback(() => {
+    previewRequestRef.current += 1;
     setPreviewOpen(false);
     setPreview(null);
     setPreviewError(null);
@@ -168,6 +194,7 @@ export function Composer({ conversation }: ComposerProps) {
       return;
     }
 
+    const requestId = ++previewRequestRef.current;
     setPreviewSource(source);
     setPreviewOpen(true);
     setPreviewLoading(true);
@@ -182,12 +209,14 @@ export function Composer({ conversation }: ComposerProps) {
         targetLang,
         providerId: defaultProvider?.id ?? null,
       });
+      if (requestId !== previewRequestRef.current) return;
       setPreview(result);
       setTranslatedText(result.text);
     } catch (error) {
+      if (requestId !== previewRequestRef.current) return;
       setPreviewError(errorMessage(error));
     } finally {
-      setPreviewLoading(false);
+      if (requestId === previewRequestRef.current) setPreviewLoading(false);
     }
   }, [defaultProvider?.id, pushToast, targetLang, text]);
 
@@ -265,9 +294,12 @@ export function Composer({ conversation }: ComposerProps) {
     [commandMatches],
   );
 
-  const completeToken = useCallback(() => {
+  /** Completes the nick/channel before the caret; false when nothing to complete. */
+  const completeToken = useCallback((): boolean => {
     const element = textareaRef.current;
-    if (!element) return;
+    if (!element) return false;
+    // Only complete a collapsed caret sitting right after a word.
+    if ((element.selectionEnd ?? 0) !== (element.selectionStart ?? 0)) return false;
     const position = element.selectionStart ?? text.length;
     const before = text.slice(0, position);
     const channelToken = /(^|\s)(#[\w[\]\\`^{}|.-]*)$/.exec(before);
@@ -276,10 +308,11 @@ export function Composer({ conversation }: ComposerProps) {
       ? completeChannel(text, position, channelCandidates)
       : completeNickname(text, position, members);
 
-    if (!result.completed) return;
+    if (!result.completed) return false;
     setText(result.text);
     pendingCaretRef.current = result.caret;
     setCaret(result.caret);
+    return true;
   }, [channelCandidates, members, text]);
 
   const recallHistory = useCallback(
@@ -326,13 +359,23 @@ export function Composer({ conversation }: ComposerProps) {
       }
     }
 
-    if (event.key === "Tab") {
-      event.preventDefault();
+    // Tab completes a slash command or a nick/channel only when there is
+    // something to complete; otherwise (and always for Shift+Tab or with
+    // modifiers) it moves focus like any other field, so keyboard users can
+    // leave the composer.
+    if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey
+    ) {
       if (showCommands) {
+        event.preventDefault();
         applyCommand(commandIndex);
-      } else {
-        completeToken();
+        return;
       }
+      if (completeToken()) event.preventDefault();
       return;
     }
 
@@ -376,7 +419,9 @@ export function Composer({ conversation }: ComposerProps) {
         applyCommand(commandIndex);
         return;
       }
-      if (previewOpen) {
+      // Plain Enter sends the translation only when "Enter sends" is on;
+      // otherwise ⌘/Ctrl+Enter (handled below) is the only send chord.
+      if (previewOpen && sendOnEnter) {
         event.preventDefault();
         void sendTranslated();
         return;
@@ -567,7 +612,7 @@ export function Composer({ conversation }: ComposerProps) {
               重新翻译
             </button>
             <span className="ml-auto text-[10.5px] text-[var(--text-quaternary)]">
-              Enter 发送译文 · Shift+Enter 换行
+              {sendOnEnter ? "Enter" : "⌘Enter"} 发送译文 · Shift+Enter 换行
             </span>
             <button
               type="button"
@@ -593,7 +638,7 @@ export function Composer({ conversation }: ComposerProps) {
           className="composer-textarea"
           value={text}
           rows={1}
-          placeholder={`发送消息到 ${conversation.name}…`}
+          placeholder={`发送消息到 ${conversation.name}… 输入 / 查看命令`}
           aria-label={`发送消息到 ${conversation.name}`}
           spellCheck={false}
           onChange={(event) => handleChange(event.target.value)}
@@ -642,27 +687,6 @@ export function Composer({ conversation }: ComposerProps) {
           >
             <Sparkles className="h-3 w-3" />
             翻译预览
-          </button>
-
-          <button
-            type="button"
-            className="composer-tool font-mono"
-            onClick={() => {
-              const element = textareaRef.current;
-              const position = element?.selectionStart ?? text.length;
-              if (text.startsWith("/")) {
-                element?.focus();
-                return;
-              }
-              const next = `${text.slice(0, position)}/${text.slice(position)}`;
-              setText(next);
-              const nextCaret = position + 1;
-              setCaret(nextCaret);
-              pendingCaretRef.current = nextCaret;
-            }}
-            title="输入 IRC 命令"
-          >
-            /
           </button>
 
           {byteLength > 380 ? (

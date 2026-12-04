@@ -268,6 +268,13 @@ export function Onboarding() {
       aria-modal="true"
       aria-label="首次启动引导"
     >
+      {/* The overlay covers the title bar; keep the window draggable. */}
+      <div
+        className="absolute inset-x-0 top-0 z-10"
+        style={{ height: "var(--titlebar-height)" }}
+        data-tauri-drag-region
+        aria-hidden="true"
+      />
       <aside className="relative hidden w-[42%] min-w-[360px] max-w-[520px] flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-10 py-9 lg:flex">
         <div className="flex items-center gap-2.5">
           <span className="grid h-9 w-9 place-items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--accent)] shadow-sm">
@@ -795,8 +802,10 @@ export function Onboarding() {
         <footer className="flex h-[62px] flex-none items-center border-t border-[var(--border-subtle)] px-8">
           <button
             type="button"
-            className="ui-text-button"
+            className={safeStep === 0 ? "ui-text-button invisible" : "ui-text-button"}
             data-variant="ghost"
+            aria-hidden={safeStep === 0 || undefined}
+            tabIndex={safeStep === 0 ? -1 : undefined}
             disabled={safeStep === 0 || finishing}
             onClick={() => setStep(Math.max(0, safeStep - 1))}
           >

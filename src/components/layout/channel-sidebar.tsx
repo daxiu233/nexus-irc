@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -19,8 +21,10 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { moveWithinGroup } from "@/lib/reorder";
+import { hasModKey } from "@/lib/shortcuts";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, serverInitials } from "@/stores/chat-store";
 import type { Conversation } from "@/types/ipc";
 import { isImeComposing } from "@/lib/composer";
 import { connectionLabel } from "@/components/layout/network-rail";
@@ -30,6 +34,38 @@ interface ChannelSidebarProps {
 }
 
 type SectionKey = "favorites" | "channels" | "dms";
+
+const SECTIONS_KEY = "nexus.sidebar.sections.v1";
+const DEFAULT_SECTIONS: Record<SectionKey, boolean> = {
+  favorites: true,
+  channels: true,
+  dms: true,
+};
+
+/** Expanded/collapsed state of the sidebar groups, remembered across launches. */
+export function readSections(): Record<SectionKey, boolean> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SECTIONS_KEY) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    const sections = { ...DEFAULT_SECTIONS };
+    for (const key of Object.keys(sections) as SectionKey[]) {
+      if (typeof parsed[key] === "boolean") sections[key] = parsed[key] as boolean;
+    }
+    return sections;
+  } catch {
+    return { ...DEFAULT_SECTIONS };
+  }
+}
+
+function writeSections(sections: Record<SectionKey, boolean>): void {
+  try {
+    window.localStorage.setItem(SECTIONS_KEY, JSON.stringify(sections));
+  } catch {
+    // Remembering collapsed groups is a convenience only.
+  }
+}
 type DropPosition = "before" | "after";
 
 interface DragState {
@@ -62,7 +98,17 @@ function UnreadBadge({ conversation }: { conversation: Conversation }) {
   return null;
 }
 
-function ChannelActions({ conversation }: { conversation: Conversation }) {
+type MoveHandler = ((direction: -1 | 1) => void) | null;
+
+function ChannelActions({
+  conversation,
+  onMoveUp,
+  onMoveDown,
+}: {
+  conversation: Conversation;
+  onMoveUp: MoveHandler;
+  onMoveDown: MoveHandler;
+}) {
   const toggleFavorite = useChatStore((state) => state.toggleFavorite);
   const toggleTranslation = useChatStore((state) => state.toggleTranslation);
   const selectConversation = useChatStore((state) => state.selectConversation);
@@ -128,6 +174,29 @@ function ChannelActions({ conversation }: { conversation: Conversation }) {
             <Copy className="h-3.5 w-3.5" />
             复制名称
           </DropdownMenu.Item>
+          {onMoveUp || onMoveDown ? (
+            <>
+              <DropdownMenu.Separator className="menu-separator" />
+              <DropdownMenu.Item
+                className="menu-item"
+                disabled={!onMoveUp}
+                onSelect={() => onMoveUp?.(-1)}
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+                上移
+                <span className="ml-auto pl-4 text-[11px] text-[var(--text-tertiary)]">⌥⌘↑</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="menu-item"
+                disabled={!onMoveDown}
+                onSelect={() => onMoveDown?.(1)}
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+                下移
+                <span className="ml-auto pl-4 text-[11px] text-[var(--text-tertiary)]">⌥⌘↓</span>
+              </DropdownMenu.Item>
+            </>
+          ) : null}
           <DropdownMenu.Separator className="menu-separator" />
           <DropdownMenu.Item
             className="menu-item"
@@ -152,9 +221,12 @@ function ChannelRow({
   onDragOver,
   onDrop,
   onDragEnd,
+  onMove,
 }: {
   conversation: Conversation;
   group: SectionKey;
+  /** Keyboard/menu alternative to drag-and-drop; null at the group edge. */
+  onMove: { up: MoveHandler; down: MoveHandler };
   dragState: DragState | null;
   dropTarget: DropTarget | null;
   onSelect: (conversationId: string) => void;
@@ -187,14 +259,13 @@ function ChannelRow({
   return (
     <div
       className={cn(
-        "channel-row group/row cursor-grab active:cursor-grabbing",
+        "channel-row group/row",
         dragging && "opacity-40",
       )}
       data-active={active}
       data-unread={unread}
       data-dragging={dragging || undefined}
       draggable
-      title="拖动排序"
       onDragStart={(event) => onDragStart(event, conversation, group)}
       onDragOver={(event) => onDragOver(event, conversation, group)}
       onDrop={(event) => onDrop(event, conversation, group)}
@@ -213,12 +284,24 @@ function ChannelRow({
         type="button"
         className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
         aria-current={active ? "page" : undefined}
+        aria-keyshortcuts="Alt+Meta+ArrowUp Alt+Meta+ArrowDown"
         onClick={() => onSelect(conversation.id)}
+        onKeyDown={(event) => {
+          if (!event.altKey || !hasModKey(event)) return;
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          const handler = event.key === "ArrowUp" ? onMove.up : onMove.down;
+          event.preventDefault();
+          if (!handler) return;
+          const button = event.currentTarget;
+          handler(event.key === "ArrowUp" ? -1 : 1);
+          // Keep keyboard focus on the moved row after it re-renders.
+          window.requestAnimationFrame(() => button.focus());
+        }}
       >
         {conversation.kind === "dm" ? (
           <span className="relative shrink-0">
+            {/* No presence dot: IRC does not tell us whether the peer is online. */}
             <Avatar nick={conversation.name} size="xs" className="rounded-full" />
-            <span className="absolute -bottom-px -right-px h-[5px] w-[5px] rounded-full bg-[var(--green-bright)] ring-[1.5px] ring-[var(--bg-sidebar)]" />
           </span>
         ) : (
           <Hash
@@ -238,7 +321,11 @@ function ChannelRow({
         ) : null}
         <UnreadBadge conversation={conversation} />
       </button>
-      <ChannelActions conversation={conversation} />
+      <ChannelActions
+        conversation={conversation}
+        onMoveUp={onMove.up}
+        onMoveDown={onMove.down}
+      />
     </div>
   );
 }
@@ -293,11 +380,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const suppressSelection = useRef(false);
-  const [sections, setSections] = useState<Record<SectionKey, boolean>>({
-    favorites: true,
-    channels: true,
-    dms: true,
-  });
+  const [sections, setSections] = useState<Record<SectionKey, boolean>>(readSections);
 
   const activeServer = servers.find((server) => server.config.id === activeServerId);
   const serverConversations = useMemo(
@@ -339,7 +422,11 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
   );
 
   const toggleSection = (section: SectionKey) => {
-    setSections((current) => ({ ...current, [section]: !current[section] }));
+    setSections((current) => {
+      const next = { ...current, [section]: !current[section] };
+      writeSections(next);
+      return next;
+    });
   };
 
   const resetDrag = () => {
@@ -449,8 +536,23 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     resetDrag();
   };
 
+  const moveHandlers = (conversation: Conversation, group: SectionKey) => {
+    // Reordering a filtered list would be ambiguous; only offer it unfiltered.
+    if (normalizedQuery) return { up: null, down: null };
+    const groupIds = (
+      group === "favorites" ? favorites : group === "channels" ? channels : dms
+    ).map((entry) => entry.id);
+    const serverOrder = serverConversations.map((entry) => entry.id);
+    const make = (direction: -1 | 1): MoveHandler => {
+      const next = moveWithinGroup(serverOrder, groupIds, conversation.id, direction);
+      return next ? () => void reorderConversations(conversation.serverId, next) : null;
+    };
+    return { up: make(-1), down: make(1) };
+  };
+
   const renderConversation = (conversation: Conversation, group: SectionKey) => (
     <ChannelRow
+      onMove={moveHandlers(conversation, group)}
       key={`${group}-${conversation.id}`}
       conversation={conversation}
       group={group}
@@ -475,7 +577,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[6px] bg-[var(--bg-elevated)] text-[9px] font-bold text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
           aria-hidden="true"
         >
-          {activeServer?.config.name.slice(0, 2).toLocaleUpperCase() ?? "IRC"}
+          {activeServer ? serverInitials(activeServer.config.name).toLocaleUpperCase() : "IRC"}
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">

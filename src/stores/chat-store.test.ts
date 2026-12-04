@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_DM_PREFIX, useChatStore } from "@/stores/chat-store";
+import { useComposerStore } from "@/stores/composer-store";
 import type { Conversation, Message } from "@/types/ipc";
 
 function makeConversation(id: string, sortOrder: number): Conversation {
@@ -135,6 +136,31 @@ describe("chat store direct messages", () => {
       .toEqual(["real-dm"]);
     expect(after.activeConversationId).toBe("real-dm");
   });
+
+  it("carries the draft and send history over to the real DM", async () => {
+    useComposerStore.setState({ drafts: {}, history: {}, aliases: {} });
+    useChatStore.setState({ conversations: [makeConversation("active", 0)] });
+    await useChatStore.getState().openDirectMessage("carol");
+    const localId = useChatStore.getState().activeConversationId!;
+    useComposerStore.getState().pushHistory(localId, "hi carol");
+    useComposerStore.getState().setDraft(localId, "are you around?");
+
+    useChatStore.getState().upsertConversation({
+      ...makeConversation("real-carol", 5),
+      kind: "dm",
+      name: "carol",
+      nameKey: "carol",
+    });
+    const composer = useComposerStore.getState();
+    expect(composer.drafts["real-carol"]).toBe("are you around?");
+    expect(composer.drafts[localId]).toBeUndefined();
+    expect(composer.history["real-carol"]).toEqual(["hi carol"]);
+
+    // A send that started in the temporary DM and finishes after the swap
+    // clears the draft of the conversation that replaced it.
+    useComposerStore.getState().setDraft(localId, "");
+    expect(useComposerStore.getState().drafts["real-carol"]).toBeUndefined();
+  });
 });
 
 describe("chat store focus read", () => {
@@ -151,5 +177,43 @@ describe("chat store focus read", () => {
     expect(state.unreadAnchorByConversation.active).toBeUndefined();
     expect(state.unreadJumpTargetByConversation.active?.messageId).toBe("m1");
     hasFocus.mockRestore();
+  });
+});
+
+describe("chat store message performance paths", () => {
+  it("dedupes appended messages and merges segments only at the tail", () => {
+    useChatStore.setState({ conversations: [makeConversation("target", 0)] });
+    const append = useChatStore.getState().appendMessage;
+    append(makeMessage("m1", "target", 1));
+    append(makeMessage("m1", "target", 1));
+    append({ ...makeMessage("s1", "target", 2), content: "hel", serverMsgid: "nexus-seg:x:0:2" });
+    append({ ...makeMessage("s2", "target", 3), content: "lo", serverMsgid: "nexus-seg:x:1:2" });
+    append(makeMessage("m2", "target", 4));
+    const messages = useChatStore.getState().messagesByConversation.target;
+    expect(messages.map((message) => message.id)).toEqual(["m1", "s1", "m2"]);
+    expect(messages[1]!.content).toBe("hello");
+    // A segment absorbed into the merged line is still recognised as a duplicate.
+    append({ ...makeMessage("s2", "target", 3), content: "lo", serverMsgid: "nexus-seg:x:1:2" });
+    expect(useChatStore.getState().messagesByConversation.target).toHaveLength(3);
+  });
+
+  it("updates a translation without touching other conversations", () => {
+    const other = [makeMessage("o1", "other", 1)];
+    useChatStore.setState({
+      messagesByConversation: { other, target: [makeMessage("t1", "target", 1)] },
+    });
+    useChatStore.getState().updateTranslation("t1", {
+      status: "success",
+      content: "你好",
+      providerId: null,
+      providerName: null,
+      sourceLang: "en",
+      targetLang: "zh-CN",
+      error: null,
+      model: null,
+    });
+    const state = useChatStore.getState().messagesByConversation;
+    expect(state.other).toBe(other);
+    expect(state.target[0]!.translation?.content).toBe("你好");
   });
 });

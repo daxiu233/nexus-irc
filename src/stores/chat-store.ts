@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
-import { mergeMessageSegments } from "@/lib/message-segments";
+import { useComposerStore } from "@/stores/composer-store";
+import { mergeMessageSegments, parseSegmentMsgid } from "@/lib/message-segments";
 import { parseSlashCommand } from "@/lib/commands";
 import { ircLower, isMentioned } from "@/lib/irc";
 
@@ -114,6 +115,45 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 
 function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
+}
+
+/**
+ * Message ids per message array, built lazily and handed forward to the next
+ * array on append, so dedupe and lookups are O(1) instead of scanning a long
+ * history on every incoming line.
+ */
+const messageIdIndex = new WeakMap<Message[], Set<string>>();
+
+function idsOf(messages: Message[]): Set<string> {
+  let ids = messageIdIndex.get(messages);
+  if (!ids) {
+    ids = new Set(messages.map((message) => message.id));
+    messageIdIndex.set(messages, ids);
+  }
+  return ids;
+}
+
+/**
+ * Append one message, merging segments only at the tail: the existing list
+ * is already merged, so only a trailing run of the same segment id can change.
+ */
+export function appendToMessages(existing: Message[], message: Message): Message[] {
+  const ids = idsOf(existing);
+  const segment = parseSegmentMsgid(message.serverMsgid);
+  let start = existing.length;
+  if (segment) {
+    while (
+      start > 0 &&
+      parseSegmentMsgid(existing[start - 1]!.serverMsgid)?.id === segment.id
+    ) {
+      start -= 1;
+    }
+  }
+  const tail = mergeMessageSegments([...existing.slice(start), message]);
+  const next = start === existing.length ? [...existing, ...tail] : [...existing.slice(0, start), ...tail];
+  ids.add(message.id);
+  messageIdIndex.set(next, ids);
+  return next;
 }
 
 function makeConversation(serverId: string, name: string): Conversation {
@@ -891,7 +931,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     if (!message.conversationId) return;
     set((state) => {
       const existing = state.messagesByConversation[message.conversationId!] ?? [];
-      if (existing.some((entry) => entry.id === message.id)) return state;
+      if (idsOf(existing).has(message.id)) return state;
 
       const server = state.servers.find(
         (entry) => entry.config.id === message.serverId,
@@ -957,7 +997,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return {
         messagesByConversation: {
           ...state.messagesByConversation,
-          [message.conversationId!]: mergeMessageSegments([...existing, message]),
+          [message.conversationId!]: appendToMessages(existing, message),
         },
         conversations,
         servers,
@@ -967,19 +1007,47 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   updateTranslation: (messageId, translation) => {
-    set((state) => ({
-      messagesByConversation: Object.fromEntries(
-        Object.entries(state.messagesByConversation).map(([conversationId, messages]) => [
-          conversationId,
-          messages.map((message) =>
-            message.id === messageId ? { ...message, translation } : message,
-          ),
-        ]),
-      ),
-    }));
+    set((state) => {
+      // Touch only the conversation that holds the message, so every other
+      // list keeps its identity and does not re-render.
+      for (const [conversationId, messages] of Object.entries(
+        state.messagesByConversation,
+      )) {
+        if (!idsOf(messages).has(messageId)) continue;
+        const index = messages.findIndex((message) => message.id === messageId);
+        if (index < 0) return state;
+        const next = messages.slice();
+        next[index] = { ...messages[index]!, translation };
+        messageIdIndex.set(next, idsOf(messages));
+        return {
+          messagesByConversation: {
+            ...state.messagesByConversation,
+            [conversationId]: next,
+          },
+        };
+      }
+      return state;
+    });
   },
 
   upsertConversation: (conversation) => {
+    const previous = get();
+    if (
+      conversation.kind === "dm" &&
+      !previous.conversations.some((entry) => entry.id === conversation.id)
+    ) {
+      const placeholder = previous.conversations.find(
+        (entry) =>
+          entry.id.startsWith(LOCAL_DM_PREFIX) &&
+          entry.serverId === conversation.serverId &&
+          entry.nameKey === ircLower(conversation.nameKey || conversation.name),
+      );
+      // Carry the half-written draft and ↑ history over to the real DM
+      // before the composer remounts under the new id.
+      if (placeholder) {
+        useComposerStore.getState().moveConversation(placeholder.id, conversation.id);
+      }
+    }
     set((state) => {
       const exists = state.conversations.some((entry) => entry.id === conversation.id);
       const placeholder =
