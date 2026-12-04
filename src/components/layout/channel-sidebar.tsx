@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -19,6 +21,8 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { moveWithinGroup } from "@/lib/reorder";
+import { hasModKey } from "@/lib/shortcuts";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore, serverInitials } from "@/stores/chat-store";
 import type { Conversation } from "@/types/ipc";
@@ -94,7 +98,17 @@ function UnreadBadge({ conversation }: { conversation: Conversation }) {
   return null;
 }
 
-function ChannelActions({ conversation }: { conversation: Conversation }) {
+type MoveHandler = ((direction: -1 | 1) => void) | null;
+
+function ChannelActions({
+  conversation,
+  onMoveUp,
+  onMoveDown,
+}: {
+  conversation: Conversation;
+  onMoveUp: MoveHandler;
+  onMoveDown: MoveHandler;
+}) {
   const toggleFavorite = useChatStore((state) => state.toggleFavorite);
   const toggleTranslation = useChatStore((state) => state.toggleTranslation);
   const selectConversation = useChatStore((state) => state.selectConversation);
@@ -160,6 +174,29 @@ function ChannelActions({ conversation }: { conversation: Conversation }) {
             <Copy className="h-3.5 w-3.5" />
             复制名称
           </DropdownMenu.Item>
+          {onMoveUp || onMoveDown ? (
+            <>
+              <DropdownMenu.Separator className="menu-separator" />
+              <DropdownMenu.Item
+                className="menu-item"
+                disabled={!onMoveUp}
+                onSelect={() => onMoveUp?.(-1)}
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+                上移
+                <span className="ml-auto pl-4 text-[11px] text-[var(--text-tertiary)]">⌥⌘↑</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="menu-item"
+                disabled={!onMoveDown}
+                onSelect={() => onMoveDown?.(1)}
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+                下移
+                <span className="ml-auto pl-4 text-[11px] text-[var(--text-tertiary)]">⌥⌘↓</span>
+              </DropdownMenu.Item>
+            </>
+          ) : null}
           <DropdownMenu.Separator className="menu-separator" />
           <DropdownMenu.Item
             className="menu-item"
@@ -184,9 +221,12 @@ function ChannelRow({
   onDragOver,
   onDrop,
   onDragEnd,
+  onMove,
 }: {
   conversation: Conversation;
   group: SectionKey;
+  /** Keyboard/menu alternative to drag-and-drop; null at the group edge. */
+  onMove: { up: MoveHandler; down: MoveHandler };
   dragState: DragState | null;
   dropTarget: DropTarget | null;
   onSelect: (conversationId: string) => void;
@@ -219,14 +259,13 @@ function ChannelRow({
   return (
     <div
       className={cn(
-        "channel-row group/row cursor-grab active:cursor-grabbing",
+        "channel-row group/row",
         dragging && "opacity-40",
       )}
       data-active={active}
       data-unread={unread}
       data-dragging={dragging || undefined}
       draggable
-      title="拖动排序"
       onDragStart={(event) => onDragStart(event, conversation, group)}
       onDragOver={(event) => onDragOver(event, conversation, group)}
       onDrop={(event) => onDrop(event, conversation, group)}
@@ -245,7 +284,19 @@ function ChannelRow({
         type="button"
         className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
         aria-current={active ? "page" : undefined}
+        aria-keyshortcuts="Alt+Meta+ArrowUp Alt+Meta+ArrowDown"
         onClick={() => onSelect(conversation.id)}
+        onKeyDown={(event) => {
+          if (!event.altKey || !hasModKey(event)) return;
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          const handler = event.key === "ArrowUp" ? onMove.up : onMove.down;
+          event.preventDefault();
+          if (!handler) return;
+          const button = event.currentTarget;
+          handler(event.key === "ArrowUp" ? -1 : 1);
+          // Keep keyboard focus on the moved row after it re-renders.
+          window.requestAnimationFrame(() => button.focus());
+        }}
       >
         {conversation.kind === "dm" ? (
           <span className="relative shrink-0">
@@ -270,7 +321,11 @@ function ChannelRow({
         ) : null}
         <UnreadBadge conversation={conversation} />
       </button>
-      <ChannelActions conversation={conversation} />
+      <ChannelActions
+        conversation={conversation}
+        onMoveUp={onMove.up}
+        onMoveDown={onMove.down}
+      />
     </div>
   );
 }
@@ -481,8 +536,23 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
     resetDrag();
   };
 
+  const moveHandlers = (conversation: Conversation, group: SectionKey) => {
+    // Reordering a filtered list would be ambiguous; only offer it unfiltered.
+    if (normalizedQuery) return { up: null, down: null };
+    const groupIds = (
+      group === "favorites" ? favorites : group === "channels" ? channels : dms
+    ).map((entry) => entry.id);
+    const serverOrder = serverConversations.map((entry) => entry.id);
+    const make = (direction: -1 | 1): MoveHandler => {
+      const next = moveWithinGroup(serverOrder, groupIds, conversation.id, direction);
+      return next ? () => void reorderConversations(conversation.serverId, next) : null;
+    };
+    return { up: make(-1), down: make(1) };
+  };
+
   const renderConversation = (conversation: Conversation, group: SectionKey) => (
     <ChannelRow
+      onMove={moveHandlers(conversation, group)}
       key={`${group}-${conversation.id}`}
       conversation={conversation}
       group={group}
