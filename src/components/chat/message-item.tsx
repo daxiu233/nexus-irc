@@ -84,17 +84,14 @@ function TranslationContent({
       className={cn("translation-block", compact && "mt-1.5")}
       data-status="success"
     >
-      <div className="mb-0.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-quaternary)]">
+      {/* Provider and language pair only on hover/focus: repeating
+          "译文 · DeepL en → zh-CN" on every message was visual noise. */}
+      <span className="sr-only">译文：</span>
+      <div className="translation-meta" aria-hidden="true">
         <Languages className="h-2.5 w-2.5" />
-        <span>译文</span>
-        {translation.providerName ? (
-          <>
-            <span>·</span>
-            <span>{translation.providerName}</span>
-          </>
-        ) : null}
+        {translation.providerName ? <span>{translation.providerName}</span> : null}
         {translation.sourceLang && translation.targetLang ? (
-          <span className="ml-0.5 font-normal">
+          <span className="font-normal">
             {translation.sourceLang} → {translation.targetLang}
           </span>
         ) : null}
