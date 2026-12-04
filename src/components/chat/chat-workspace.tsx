@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Hash,
@@ -16,6 +16,8 @@ import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import type { Message } from "@/types/ipc";
 import { isImeComposing } from "@/lib/composer";
+
+const EMPTY_MESSAGES: Message[] = [];
 
 function LoadingWorkspace() {
   return (
@@ -216,8 +218,18 @@ export function ChatWorkspace() {
   const activeConversationId = useChatStore((state) => state.activeConversationId);
   const conversations = useChatStore((state) => state.conversations);
   const servers = useChatStore((state) => state.servers);
-  const messagesByConversation = useChatStore((state) => state.messagesByConversation);
-  const membersByConversation = useChatStore((state) => state.membersByConversation);
+  // Subscribe only to the active conversation's slices: a message or member
+  // change in another channel must not re-render this one.
+  const messages = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.messagesByConversation[state.activeConversationId] ?? EMPTY_MESSAGES)
+      : EMPTY_MESSAGES,
+  );
+  const memberCount = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.membersByConversation[state.activeConversationId]?.length ?? 0)
+      : 0,
+  );
   const loading = useChatStore((state) => state.loading);
   const error = useChatStore((state) => state.error);
   const messagesLoading = useChatStore((state) =>
@@ -243,12 +255,18 @@ export function ChatWorkspace() {
 
   const conversation = conversations.find((entry) => entry.id === activeConversationId);
   const server = servers.find((entry) => entry.config.id === conversation?.serverId);
-  const messages = conversation
-    ? (messagesByConversation[conversation.id] ?? [])
-    : [];
-  const members = conversation
-    ? (membersByConversation[conversation.id] ?? [])
-    : [];
+  const conversationId = conversation?.id ?? null;
+
+  // Stable across renders so memo(MessageItem) is not invalidated.
+  const handleQuote = useCallback(
+    (message: Message) => {
+      if (!conversationId) return;
+      const sender = message.sender ?? "系统";
+      const text = message.content.replace(/\s+/g, " ").slice(0, 400);
+      insertIntoComposer(conversationId, `${sender}: ${text}`);
+    },
+    [conversationId, insertIntoComposer],
+  );
 
   useEffect(() => {
     if (previousConversation.current !== activeConversationId) {
@@ -314,18 +332,12 @@ export function ChatWorkspace() {
     );
   }
 
-  const handleQuote = (message: Message) => {
-    const sender = message.sender ?? "系统";
-    const text = message.content.replace(/\s+/g, " ").slice(0, 400);
-    insertIntoComposer(conversation.id, `${sender}: ${text}`);
-  };
-
   return (
     <main className="chat-workspace" aria-label={`${conversation.name} 聊天区`}>
       <ChatHeader
         conversation={conversation}
         server={server}
-        memberCount={members.length}
+        memberCount={memberCount}
         searchOpen={searchOpen}
         searchQuery={searchQuery}
         resultCount={resultCount}
