@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Search, UserRound, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -21,10 +22,43 @@ function memberGroup(member: Member): string {
 
 const groupOrder = ["管理员", "发言权", "成员", "离开"];
 
+const EMPTY_MEMBERS: Member[] = [];
+const HEADER_HEIGHT = 30;
+const ROW_HEIGHT = 32;
+const GROUP_GAP = 12;
+
+type MemberListRow =
+  | { type: "header"; key: string; label: string; count: number; first: boolean }
+  | { type: "member"; key: string; member: Member };
+
+/** Flatten grouped members into one row list for the virtualizer. */
+export function buildMemberRows(
+  groups: { label: string; members: Member[] }[],
+): MemberListRow[] {
+  const rows: MemberListRow[] = [];
+  groups.forEach((group, index) => {
+    rows.push({
+      type: "header",
+      key: `group:${group.label}`,
+      label: group.label,
+      count: group.members.length,
+      first: index === 0,
+    });
+    for (const member of group.members) {
+      rows.push({ type: "member", key: `member:${member.nickKey}`, member });
+    }
+  });
+  return rows;
+}
+
 export function MemberPanel({ width }: MemberPanelProps) {
   const activeConversationId = useChatStore((state) => state.activeConversationId);
   const conversations = useChatStore((state) => state.conversations);
-  const membersByConversation = useChatStore((state) => state.membersByConversation);
+  const members = useChatStore((state) =>
+    state.activeConversationId
+      ? (state.membersByConversation[state.activeConversationId] ?? EMPTY_MEMBERS)
+      : EMPTY_MEMBERS,
+  );
   const openDirectMessage = useChatStore((state) => state.openDirectMessage);
   const setMemberPanelVisible = useAppStore((state) => state.setMemberPanelVisible);
   const [query, setQuery] = useState("");
@@ -32,9 +66,6 @@ export function MemberPanel({ width }: MemberPanelProps) {
   const conversation = conversations.find(
     (entry) => entry.id === activeConversationId,
   );
-  const members = activeConversationId
-    ? (membersByConversation[activeConversationId] ?? [])
-    : [];
 
   const grouped = useMemo(() => {
     const filtered = members.filter(
@@ -52,6 +83,22 @@ export function MemberPanel({ width }: MemberPanelProps) {
       }))
       .filter((group) => group.members.length > 0);
   }, [members, query]);
+
+  const rows = useMemo(() => buildMemberRows(grouped), [grouped]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) => {
+      const row = rows[index];
+      if (row?.type !== "header") return ROW_HEIGHT;
+      return HEADER_HEIGHT + (row.first ? 0 : GROUP_GAP);
+    },
+    getItemKey: (index) => rows[index]?.key ?? index,
+    overscan: 12,
+    // Render a first window before the viewport has been measured.
+    initialRect: { width: 220, height: 800 },
+  });
 
   return (
     <aside
@@ -91,62 +138,98 @@ export function MemberPanel({ width }: MemberPanelProps) {
         </label>
       </div>
 
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+      <div
+        ref={scrollRef}
+        className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4"
+      >
         {grouped.length === 0 ? (
           <div className="px-2 py-8 text-center text-[12.5px] text-[var(--text-tertiary)]">
             {query ? "没有匹配的成员" : "暂无成员信息"}
           </div>
         ) : (
-          grouped.map((group) => (
-            <section key={group.label} className="mb-3">
-              <div className="flex items-center gap-1.5 px-1 pb-1 pt-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.055em] text-[var(--text-tertiary)]">
-                  {group.label}
-                </span>
-                <span className="text-[11.5px] tabular-nums text-[var(--text-quaternary)]">
-                  {group.members.length}
-                </span>
-              </div>
-              {group.members.map((member) => (
-                <button
-                  type="button"
-                  key={member.nickKey}
-                  className="member-row"
-                  onClick={() => void openDirectMessage(member.nick)}
-                  title={`与 ${member.nick} 私信`}
+          // Virtualised: channels with thousands of members only render the
+          // rows in view.
+          <div
+            role="list"
+            aria-label="成员列表"
+            style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}
+          >
+            {virtualizer.getVirtualItems().map((virtualRow) => {
+              const row = rows[virtualRow.index];
+              if (!row) return null;
+              return (
+                <div
+                  key={row.key}
+                  role={row.type === "member" ? "listitem" : "presentation"}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    height: virtualRow.size,
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
                 >
-                  <span className="relative">
-                    <Avatar nick={member.nick} size="sm" className="rounded-full" />
-                    <span
-                      className={cn(
-                        "absolute -bottom-px -right-px h-[6px] w-[6px] rounded-full ring-2 ring-[var(--bg-sidebar)]",
-                        member.away
-                          ? "bg-[var(--orange-bright)]"
-                          : "bg-[var(--green-bright)]",
-                      )}
-                    />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[13px]">
-                    {member.prefix ? (
-                      <span className="mr-0.5 font-mono text-[11px] text-[var(--text-tertiary)]">
-                        {member.prefix}
+                  {row.type === "header" ? (
+                    <div
+                      className="flex items-end gap-1.5 px-1 pb-1"
+                      style={{ height: "100%" }}
+                    >
+                      <span className="text-[11px] font-semibold uppercase tracking-[0.055em] text-[var(--text-tertiary)]">
+                        {row.label}
                       </span>
-                    ) : null}
-                    {member.nick}
-                  </span>
-                  {member.account ? (
-                    <span className="max-w-[80px] truncate text-[11px] text-[var(--text-quaternary)]">
-                      {member.account}
-                    </span>
+                      <span className="text-[11.5px] tabular-nums text-[var(--text-quaternary)]">
+                        {row.count}
+                      </span>
+                    </div>
                   ) : (
-                    <UserRound className="h-3 w-3 text-[var(--text-quaternary)]" />
+                    <MemberRow
+                      member={row.member}
+                      onOpen={() => void openDirectMessage(row.member.nick)}
+                    />
                   )}
-                </button>
-              ))}
-            </section>
-          ))
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </aside>
+  );
+}
+
+function MemberRow({ member, onOpen }: { member: Member; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className="member-row"
+      onClick={onOpen}
+      title={`与 ${member.nick} 私信`}
+    >
+      <span className="relative">
+        <Avatar nick={member.nick} size="sm" className="rounded-full" />
+        <span
+          className={cn(
+            "absolute -bottom-px -right-px h-[6px] w-[6px] rounded-full ring-2 ring-[var(--bg-sidebar)]",
+            member.away ? "bg-[var(--orange-bright)]" : "bg-[var(--green-bright)]",
+          )}
+        />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-[13px]">
+        {member.prefix ? (
+          <span className="mr-0.5 font-mono text-[11px] text-[var(--text-tertiary)]">
+            {member.prefix}
+          </span>
+        ) : null}
+        {member.nick}
+      </span>
+      {member.account ? (
+        <span className="max-w-[80px] truncate text-[11px] text-[var(--text-quaternary)]">
+          {member.account}
+        </span>
+      ) : (
+        <UserRound className="h-3 w-3 text-[var(--text-quaternary)]" />
+      )}
+    </button>
   );
 }
