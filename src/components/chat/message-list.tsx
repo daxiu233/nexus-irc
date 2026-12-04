@@ -11,6 +11,7 @@ import { DateSeparator } from "@/components/chat/date-separator";
 import { MessageItem } from "@/components/chat/message-item";
 import { SystemMessage } from "@/components/chat/system-message";
 import { buildMessageItems, isSystemMessage, messageMatchesQuery } from "@/lib/message-grouping";
+import { scrollBehavior } from "@/lib/motion";
 import { useChatStore, type UnreadAnchor } from "@/stores/chat-store";
 import type { Conversation, Message } from "@/types/ipc";
 
@@ -141,7 +142,7 @@ export function MessageList({
     if (!element) return;
     element.scrollTo({
       top: element.scrollHeight,
-      behavior: smooth ? "smooth" : "auto",
+      behavior: scrollBehavior(smooth),
     });
     stickToBottom.current = true;
     setShowJump(false);
