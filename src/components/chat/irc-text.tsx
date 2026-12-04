@@ -2,6 +2,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { find } from "linkifyjs";
+import { ircColor } from "@/lib/irc-colors";
 
 interface TextStyle {
   bold: boolean;
@@ -9,6 +10,9 @@ interface TextStyle {
   underline: boolean;
   monospace: boolean;
   strike: boolean;
+  /** mIRC colour code (\x03) or #rrggbb (\x04); null = default. */
+  fg: number | string | null;
+  bg: number | string | null;
 }
 
 interface StyledSegment {
@@ -22,6 +26,8 @@ const plainStyle: TextStyle = {
   underline: false,
   monospace: false,
   strike: false,
+  fg: null,
+  bg: null,
 };
 
 function parseIrcSegments(input: string): StyledSegment[] {
@@ -72,18 +78,22 @@ function parseIrcSegments(input: string): StyledSegment[] {
     if (character === "\u0003") {
       flush();
       let cursor = index + 1;
-      let foregroundDigits = 0;
-      while (foregroundDigits < 2 && /\d/.test(text[cursor] ?? "")) {
-        cursor += 1;
-        foregroundDigits += 1;
-      }
-      if (foregroundDigits > 0 && text[cursor] === ",") {
-        let backgroundDigits = 0;
-        cursor += 1;
-        while (backgroundDigits < 2 && /\d/.test(text[cursor] ?? "")) {
-          cursor += 1;
-          backgroundDigits += 1;
+      const foreground = /^\d{1,2}/.exec(text.slice(cursor))?.[0] ?? "";
+      cursor += foreground.length;
+      if (!foreground) {
+        // Bare \x03 resets both colours.
+        style = { ...style, fg: null, bg: null };
+      } else {
+        const fgCode = Number(foreground);
+        let next: TextStyle = { ...style, fg: fgCode === 99 ? null : fgCode };
+        const background =
+          text[cursor] === "," ? (/^\d{1,2}/.exec(text.slice(cursor + 1))?.[0] ?? "") : "";
+        if (background) {
+          cursor += 1 + background.length;
+          const bgCode = Number(background);
+          next = { ...next, bg: bgCode === 99 ? null : bgCode };
         }
+        style = next;
       }
       index = cursor - 1;
       continue;
@@ -91,18 +101,19 @@ function parseIrcSegments(input: string): StyledSegment[] {
     if (character === "\u0004") {
       flush();
       let cursor = index + 1;
-      let digits = 0;
-      while (digits < 6 && /[0-9a-f]/i.test(text[cursor] ?? "")) {
-        cursor += 1;
-        digits += 1;
-      }
-      if (text[cursor] === ",") {
-        cursor += 1;
-        let backgroundDigits = 0;
-        while (backgroundDigits < 6 && /[0-9a-f]/i.test(text[cursor] ?? "")) {
-          cursor += 1;
-          backgroundDigits += 1;
+      const foreground = /^[0-9a-f]{6}/i.exec(text.slice(cursor))?.[0] ?? "";
+      cursor += foreground.length;
+      if (!foreground) {
+        style = { ...style, fg: null, bg: null };
+      } else {
+        let next: TextStyle = { ...style, fg: `#${foreground}` };
+        const background =
+          text[cursor] === "," ? (/^[0-9a-f]{6}/i.exec(text.slice(cursor + 1))?.[0] ?? "") : "";
+        if (background) {
+          cursor += 1 + background.length;
+          next = { ...next, bg: `#${background}` };
         }
+        style = next;
       }
       index = cursor - 1;
       continue;
@@ -181,9 +192,27 @@ function StyledText({ segment, keyPrefix }: { segment: StyledSegment; keyPrefix:
   if (segment.style.monospace) classNames.push("font-mono");
   if (segment.style.strike) classNames.push("line-through");
 
+  const { fg, bg } = segment.style;
+  const background = typeof bg === "number" ? ircColor(bg, false) : bg;
+  // A lone foreground uses the theme-tuned palette so it stays readable;
+  // an explicit fg/bg pair keeps the sender's raw colours.
+  const color = typeof fg === "number" ? ircColor(fg, background === null) : fg;
+  const colorStyle =
+    color || background
+      ? {
+          color: color ?? undefined,
+          backgroundColor: background ?? undefined,
+          ...(background ? { borderRadius: 2, padding: "0 1px" } : {}),
+        }
+      : undefined;
+
   const content = renderPlainText(segment.text, keyPrefix);
-  if (classNames.length === 0) return <>{content}</>;
-  return <span className={classNames.join(" ")}>{content}</span>;
+  if (classNames.length === 0 && !colorStyle) return <>{content}</>;
+  return (
+    <span className={classNames.join(" ") || undefined} style={colorStyle}>
+      {content}
+    </span>
+  );
 }
 
 interface IrcTextProps {
