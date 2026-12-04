@@ -67,8 +67,11 @@ function announceMessage(message: Message): void {
   if (text) useAnnouncer.getState().announce(text);
 }
 
-export async function subscribeToBackendEvents(): Promise<() => void> {
+export async function subscribeToBackendEvents(
+  options: { notifications?: boolean } = {},
+): Promise<() => void> {
   if (!isDesktopRuntime()) return () => undefined;
+  const emitNotifications = options.notifications !== false;
 
   // Events that arrive while the workspace is still bootstrapping would be
   // overwritten by the bootstrap's set({ conversations, ... }). Queue them
@@ -116,8 +119,10 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
               return;
             }
             useChatStore.getState().appendMessage(payload);
-            void notifyForMessage(payload);
-            announceMessage(payload);
+            if (emitNotifications) {
+              void notifyForMessage(payload);
+              announceMessage(payload);
+            }
           }),
         ),
       () =>

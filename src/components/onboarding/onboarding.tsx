@@ -31,6 +31,7 @@ import { cn } from "@/lib/cn";
 import { errorMessage } from "@/lib/errors";
 import { languageLabel, providerKindLabel } from "@/lib/provider";
 import * as api from "@/services/api";
+import { requestWorkspaceReload } from "@/services/settings-sync";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
@@ -510,6 +511,7 @@ export function Onboarding() {
         if (existingServer.status.state !== "connected") {
           await connectServer(existingServer.config.id);
         }
+        requestWorkspaceReload();
         completeOnboarding();
         pushToast(`已选择现有网络 ${existingServer.config.name}`, "success");
         return;
@@ -541,6 +543,7 @@ export function Onboarding() {
       addServer(view);
       await selectServer(saved.id);
       await connectServer(saved.id);
+      requestWorkspaceReload();
       completeOnboarding();
       pushToast(`正在连接 ${savedConfig.name}`, "success");
     } catch (finishError) {

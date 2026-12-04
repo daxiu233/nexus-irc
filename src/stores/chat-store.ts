@@ -58,8 +58,10 @@ interface ChatState {
   loadOlderMessages: (conversationId: string) => Promise<void>;
   sendMessage: (text: string, kindOverride?: Message["kind"]) => Promise<boolean>;
   joinChannel: (serverId: string, channel: string) => Promise<boolean>;
+  leaveChannel: (conversationId: string) => Promise<void>;
   connectServer: (serverId: string) => Promise<void>;
   disconnectServer: (serverId: string) => Promise<void>;
+  deleteServer: (serverId: string) => Promise<void>;
   retranslateMessage: (messageId: string) => Promise<void>;
   setDisplayMode: (conversationId: string, mode: Conversation["displayMode"]) => void;
   toggleFavorite: (conversationId: string) => void;
@@ -171,18 +173,36 @@ export function appendToMessages(
   maxLength?: number,
 ): Message[] {
   const ids = idsOf(existing);
-  const segment = parseSegmentMsgid(message.serverMsgid);
-  let start = existing.length;
-  if (segment) {
-    while (
-      start > 0 &&
-      parseSegmentMsgid(existing[start - 1]!.serverMsgid)?.id === segment.id
-    ) {
-      start -= 1;
+  const last = existing[existing.length - 1];
+  let next: Message[];
+
+  if (!last || message.timestamp >= last.timestamp) {
+    const segment = parseSegmentMsgid(message.serverMsgid);
+    let start = existing.length;
+    if (segment) {
+      while (
+        start > 0 &&
+        parseSegmentMsgid(existing[start - 1]!.serverMsgid)?.id === segment.id
+      ) {
+        start -= 1;
+      }
     }
+    const tail = mergeMessageSegments([...existing.slice(start), message]);
+    next =
+      start === existing.length ? [...existing, ...tail] : [...existing.slice(0, start), ...tail];
+  } else {
+    // History replay (e.g. CHATHISTORY) can arrive after a newer live JOIN/NOTICE;
+    // insert at the chronological position and re-merge segments.
+    let insertAt = existing.findIndex((item) => item.timestamp > message.timestamp);
+    if (insertAt < 0) insertAt = existing.length;
+    const inserted = [
+      ...existing.slice(0, insertAt),
+      message,
+      ...existing.slice(insertAt),
+    ];
+    next = mergeMessageSegments(inserted);
   }
-  const tail = mergeMessageSegments([...existing.slice(start), message]);
-  const next = start === existing.length ? [...existing, ...tail] : [...existing.slice(0, start), ...tail];
+
   if (maxLength && next.length > maxLength) {
     const trimmed = next.slice(next.length - maxLength);
     messageIdIndex.set(
@@ -192,7 +212,14 @@ export function appendToMessages(
     return trimmed;
   }
   ids.add(message.id);
-  messageIdIndex.set(next, ids);
+  if (next.length !== existing.length + 1) {
+    messageIdIndex.set(
+      next,
+      new Set(next.map((item) => item.id)),
+    );
+  } else {
+    messageIdIndex.set(next, ids);
+  }
   return next;
 }
 
@@ -623,6 +650,24 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           }
           try {
             await api.sendRaw(conversation.serverId, command.line);
+            const rawVerb = command.line.trim().split(/\s+/)[0]?.toUpperCase() ?? "";
+            if (
+              [
+                "WHOIS",
+                "WHOWAS",
+                "MOTD",
+                "LUSERS",
+                "VERSION",
+                "INFO",
+                "STATS",
+                "LINKS",
+                "TIME",
+                "ADMIN",
+              ].includes(rawVerb)
+            ) {
+              const { useServerBufferStore } = await import("@/stores/server-buffer-store");
+              void useServerBufferStore.getState().open(conversation.serverId);
+            }
             return true;
           } catch (error) {
             return toastError(error);
@@ -684,12 +729,22 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         conversation.nameKey === normalized.toLocaleLowerCase(),
     );
 
-    if (existing) {
+    if (existing && existing.isJoined) {
       await get().selectConversation(existing.id);
       return true;
     }
 
     if (api.isDemoMode()) {
+      if (existing) {
+        set((state) => ({
+          conversations: state.conversations.map((item) =>
+            item.id === existing.id ? { ...item, isJoined: true } : item,
+          ),
+        }));
+        await get().selectConversation(existing.id);
+        useAppStore.getState().pushToast(`演示模式：已重新加入 ${normalized}`, "success");
+        return true;
+      }
       const newConversation = makeConversation(serverId, normalized);
       set((state) => ({
         conversations: [...state.conversations, newConversation],
@@ -709,10 +764,37 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
     try {
       await api.joinChannel({ serverId, channel: normalized });
+      if (existing) {
+        await get().selectConversation(existing.id);
+      }
       return true;
     } catch (error) {
       useAppStore.getState().pushToast(errorMessage(error), "error");
       return false;
+    }
+  },
+
+  leaveChannel: async (conversationId) => {
+    const conversation = get().conversations.find((entry) => entry.id === conversationId);
+    if (!conversation || conversation.kind !== "channel" || !conversation.isJoined) return;
+
+    if (api.isDemoMode()) {
+      set((state) => ({
+        conversations: state.conversations.map((item) =>
+          item.id === conversationId ? { ...item, isJoined: false } : item,
+        ),
+      }));
+      useAppStore.getState().pushToast(`演示模式：已离开 ${conversation.name}`, "success");
+      return;
+    }
+
+    try {
+      await api.partChannel({
+        serverId: conversation.serverId,
+        channel: conversation.name,
+      });
+    } catch (error) {
+      useAppStore.getState().pushToast(errorMessage(error), "error");
     }
   },
 
@@ -771,6 +853,41 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         message: null,
         since: Date.now(),
       });
+    } catch (error) {
+      useAppStore.getState().pushToast(errorMessage(error), "error");
+    }
+  },
+
+  deleteServer: async (serverId) => {
+    try {
+      await api.deleteServer(serverId);
+      set((state) => {
+        const servers = state.servers.filter((entry) => entry.config.id !== serverId);
+        const conversations = state.conversations.filter(
+          (entry) => entry.serverId !== serverId,
+        );
+        const remainingIds = new Set(conversations.map((entry) => entry.id));
+        const nextServerId =
+          state.activeServerId === serverId
+            ? (servers[0]?.config.id ?? null)
+            : state.activeServerId;
+        const nextConversationId =
+          state.activeConversationId && remainingIds.has(state.activeConversationId)
+            ? state.activeConversationId
+            : (conversations.find((entry) => entry.serverId === nextServerId)?.id ??
+              conversations[0]?.id ??
+              null);
+
+        return {
+          servers,
+          conversations,
+          activeServerId: nextServerId,
+          activeConversationId: nextConversationId,
+        };
+      });
+      const { requestWorkspaceReload } = await import("@/services/settings-sync");
+      requestWorkspaceReload();
+      useAppStore.getState().pushToast("网络已删除", "success");
     } catch (error) {
       useAppStore.getState().pushToast(errorMessage(error), "error");
     }
@@ -984,6 +1101,13 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     set((state) => {
       const existing = state.messagesByConversation[message.conversationId!] ?? [];
       if (idsOf(existing).has(message.id)) return state;
+      if (
+        message.serverMsgid &&
+        !parseSegmentMsgid(message.serverMsgid) &&
+        existing.some((item) => item.serverMsgid === message.serverMsgid)
+      ) {
+        return state;
+      }
 
       const server = state.servers.find(
         (entry) => entry.config.id === message.serverId,

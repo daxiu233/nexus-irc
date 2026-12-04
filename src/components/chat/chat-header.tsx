@@ -6,6 +6,7 @@ import {
   Copy,
   Hash,
   Languages,
+  LogOut,
   MoreHorizontal,
   Search,
   Settings2,
@@ -73,6 +74,8 @@ export function ChatHeader({
   const pushToast = useAppStore((state) => state.pushToast);
   const toggleFavorite = useChatStore((state) => state.toggleFavorite);
   const toggleTranslation = useChatStore((state) => state.toggleTranslation);
+  const joinChannel = useChatStore((state) => state.joinChannel);
+  const leaveChannel = useChatStore((state) => state.leaveChannel);
   const connected = server?.status.state === "connected";
 
   return (
@@ -220,6 +223,25 @@ export function ChatHeader({
                   <Wifi className="h-3.5 w-3.5" />
                   网络连接设置
                 </DropdownMenu.Item>
+                {conversation.kind === "channel" ? (
+                  <>
+                    <DropdownMenu.Separator className="menu-separator" />
+                    <DropdownMenu.Item
+                      className="menu-item"
+                      onSelect={() => {
+                        if (conversation.isJoined) void leaveChannel(conversation.id);
+                        else void joinChannel(conversation.serverId, conversation.name);
+                      }}
+                    >
+                      {conversation.isJoined ? (
+                        <LogOut className="h-3.5 w-3.5" />
+                      ) : (
+                        <Hash className="h-3.5 w-3.5" />
+                      )}
+                      {conversation.isJoined ? "离开频道" : "重新加入频道"}
+                    </DropdownMenu.Item>
+                  </>
+                ) : null}
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>

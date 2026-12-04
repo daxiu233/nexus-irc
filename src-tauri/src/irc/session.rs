@@ -1091,6 +1091,19 @@ impl SessionRuntime {
                 self.flush_outbound(ctx, sink).await?;
             }
             SessionCommand::SendRaw { line, reply } => {
+                let verb = line.split_whitespace().next().unwrap_or("");
+                if verb.eq_ignore_ascii_case("QUIT") {
+                    let validation = validate_outbound_line_for_encoding(ctx.encoding, &line);
+                    let valid = validation.is_ok();
+                    if valid && ctx.registered {
+                        let _ = send_immediate(sink, &line, false).await;
+                    }
+                    let _ = reply.send(validation);
+                    if valid {
+                        return Err(ConnectionOutcome::Stopped);
+                    }
+                    return Ok(());
+                }
                 let result = if ctx.registered {
                     validate_outbound_line_for_encoding(ctx.encoding, &line)
                         .and_then(|()| self.enqueue(ctx, line))
@@ -2081,6 +2094,14 @@ impl SessionRuntime {
             // Start from an empty list; the NAMES reply that follows fills it.
             self.members
                 .insert(conversation.id.clone(), MemberList::default());
+            if ctx.cap.is_negotiated("chathistory") || ctx.cap.is_negotiated("draft/chathistory") {
+                let history_cmd = format!("CHATHISTORY LATEST {channel} * 50");
+                if validate_outbound_line_for_encoding(ctx.encoding, &history_cmd).is_ok()
+                    && let Err(error) = self.enqueue(ctx, history_cmd)
+                {
+                    tracing::debug!(%error, channel, "failed to request CHATHISTORY");
+                }
+            }
         }
 
         let prefix = self

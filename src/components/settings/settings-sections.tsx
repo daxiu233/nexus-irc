@@ -1,3 +1,4 @@
+import { save } from "@tauri-apps/plugin-dialog";
 import { requestWorkspaceReload } from "@/services/settings-sync";
 import { useMemo, useRef, useState } from "react";
 import {
@@ -26,7 +27,11 @@ import { Switch } from "@/components/ui/switch";
 import { ProxySettings } from "@/components/settings/proxy-settings";
 import { SendRateSettings } from "@/components/settings/send-rate-settings";
 import { ShortcutSettings } from "@/components/settings/shortcut-settings";
-import { importWorkspace } from "@/services/api";
+import {
+  exportWorkspaceFile,
+  importWorkspace,
+  isDesktopRuntime,
+} from "@/services/api";
 import { displayModeLabel, languageLabel } from "@/lib/provider";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore, serverInitials } from "@/stores/chat-store";
@@ -279,6 +284,7 @@ export function NetworksSettings() {
   const selectServer = useChatStore((state) => state.selectServer);
   const connectServer = useChatStore((state) => state.connectServer);
   const disconnectServer = useChatStore((state) => state.disconnectServer);
+  const deleteServer = useChatStore((state) => state.deleteServer);
   const openOnboarding = useAppStore((state) => state.openOnboarding);
 
   return (
@@ -379,6 +385,15 @@ export function NetworksSettings() {
                       <Wifi className="h-3 w-3" />
                     )}
                     {connected ? "断开" : "连接"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-text-button h-6 px-2 text-[10px] text-[var(--red)]"
+                    aria-label={`删除 ${server.config.name}`}
+                    onClick={() => void deleteServer(server.config.id)}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    删除
                   </button>
                 </div>
               </div>
@@ -722,7 +737,7 @@ export function DataSettings() {
     return { messageCount, bytes };
   }, [messagesByConversation]);
 
-  const exportWorkspace = () => {
+  const exportWorkspace = async () => {
     const app = useAppStore.getState();
     const data = {
       format: "nexus-irc-workspace",
@@ -740,15 +755,32 @@ export function DataSettings() {
         channelSidebarVisible: app.channelSidebarVisible,
       },
     };
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
+    const json = JSON.stringify(data, null, 2);
+    const filename = `nexus-irc-workspace-${new Date().toISOString().slice(0, 10)}.json`;
+
+    if (isDesktopRuntime()) {
+      try {
+        const selected = await save({
+          title: "导出工作区配置",
+          defaultPath: filename,
+          filters: [{ name: "JSON", extensions: ["json"] }],
+        });
+        if (!selected) return;
+        await exportWorkspaceFile(selected, json);
+        pushToast("工作区配置已导出", "success");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
+      return;
+    }
+
+    const blob = new Blob([json], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `nexus-irc-workspace-${new Date()
-      .toISOString()
-      .slice(0, 10)}.json`;
+    anchor.download = filename;
     anchor.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     pushToast("工作区配置已导出", "success");

@@ -325,4 +325,100 @@ describe("chat store persisted read state and favorites", () => {
 
     setPreference.mockRestore();
   });
+
+  it("inserts older chathistory messages chronologically and deduplicates serverMsgid", () => {
+    useChatStore.setState({
+      conversations: [makeConversation("chan", 0)],
+      activeConversationId: "chan",
+      messagesByConversation: {
+        chan: [
+          { ...makeMessage("live-join", "chan", 2_000), kind: "join", isHistory: false },
+        ],
+      },
+    });
+
+    useChatStore.getState().appendMessage({
+      ...makeMessage("hist-1", "chan", 1_000),
+      serverMsgid: "srv-msg-1",
+      isHistory: true,
+    });
+    useChatStore.getState().appendMessage({
+      ...makeMessage("hist-1-dup", "chan", 1_000),
+      serverMsgid: "srv-msg-1",
+      isHistory: true,
+    });
+
+    const list = useChatStore.getState().messagesByConversation.chan;
+    expect(list.map((m) => m.id)).toEqual(["hist-1", "live-join"]);
+  });
+
+  it("re-joins parted channels, opens server buffer on /whois, and deletes servers", async () => {
+    const api = await import("@/services/api");
+    const { useServerBufferStore } = await import("@/stores/server-buffer-store");
+    vi.spyOn(api, "isDemoMode").mockReturnValue(false);
+    const joinChannel = vi.spyOn(api, "joinChannel").mockResolvedValue();
+    const sendRaw = vi.spyOn(api, "sendRaw").mockResolvedValue();
+    const deleteServer = vi.spyOn(api, "deleteServer").mockResolvedValue();
+    const listServerMessages = vi
+      .spyOn(api, "listServerMessages")
+      .mockResolvedValue({ messages: [], hasMore: false });
+
+    const partedChannel = { ...makeConversation("chan", 0), isJoined: false };
+    useChatStore.setState({
+      servers: [
+        {
+          config: {
+            id: "server-1",
+            name: "Libera",
+            host: "irc.libera.chat",
+            port: 6697,
+            tls: true,
+            tlsServerName: null,
+            nick: "tester",
+            altNicks: [],
+            autoJoinChannels: [],
+            encoding: "utf-8",
+            username: "tester",
+            realname: "Tester",
+            authMethod: "none",
+            saslAccount: null,
+            saslMechanism: null,
+            hasNickPassword: false,
+            hasServerPassword: false,
+            autoConnect: false,
+            clientCertPath: null,
+            proxyId: null,
+            sendIntervalMs: 2000,
+          },
+          status: { serverId: "server-1", state: "connected", message: null, since: 1 },
+          unreadCount: 0,
+          mentionCount: 0,
+        },
+      ],
+      conversations: [partedChannel],
+      activeServerId: "server-1",
+      activeConversationId: "chan",
+      messagesByConversation: { chan: [] },
+      messagesLoaded: { chan: true },
+      membersByConversation: { chan: [] },
+    });
+
+    await useChatStore.getState().joinChannel("server-1", "#chan");
+    expect(joinChannel).toHaveBeenCalledWith({ serverId: "server-1", channel: "#chan" });
+
+    await useChatStore.getState().sendMessage("/whois bob");
+    expect(sendRaw).toHaveBeenCalledWith("server-1", "WHOIS bob");
+    expect(useServerBufferStore.getState().openServerId).toBe("server-1");
+
+    await useChatStore.getState().deleteServer("server-1");
+    expect(deleteServer).toHaveBeenCalledWith("server-1");
+    expect(useChatStore.getState().servers).toHaveLength(0);
+    expect(useChatStore.getState().conversations).toHaveLength(0);
+    expect(useChatStore.getState().activeServerId).toBeNull();
+    expect(useChatStore.getState().activeConversationId).toBeNull();
+
+    vi.restoreAllMocks();
+    listServerMessages.mockRestore();
+    useServerBufferStore.getState().close();
+  });
 });

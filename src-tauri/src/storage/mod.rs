@@ -864,6 +864,28 @@ impl Storage {
         if message.server_id.trim().is_empty() {
             return Err(AppError::invalid("message server id is required"));
         }
+        if let Some(server_msgid) = message
+            .server_msgid
+            .as_deref()
+            .filter(|msgid| !msgid.trim().is_empty())
+        {
+            let existing_id = sqlx::query_scalar!(
+                r#"
+                SELECT id AS "id!"
+                FROM messages
+                WHERE server_id = ? AND server_msgid = ?
+                "#,
+                message.server_id,
+                server_msgid,
+            )
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(existing_id) = existing_id
+                && existing_id != message.id
+            {
+                return Ok(());
+            }
+        }
         let tags_json = message
             .raw_line
             .as_deref()
@@ -3150,5 +3172,36 @@ mod tests {
                 .as_deref(),
             Some("再见")
         );
+    }
+
+    #[tokio::test]
+    async fn insert_message_ignores_duplicate_server_msgid_across_sessions() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        storage
+            .save_conversation(&sample_conversation("server-1", None))
+            .await
+            .expect("conversation");
+
+        let mut first = sample_message("m-first", 1_000, "hello world");
+        first.server_msgid = Some("shared-msgid-1".to_string());
+        storage.insert_message(&first).await.expect("first insert");
+
+        let mut replay = sample_message("m-replay", 1_000, "hello world");
+        replay.server_msgid = Some("shared-msgid-1".to_string());
+        storage
+            .insert_message(&replay)
+            .await
+            .expect("duplicate server_msgid replay should succeed cleanly");
+
+        let page = storage
+            .list_messages("conversation-1", 20, None)
+            .await
+            .expect("list messages");
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].id, "m-first");
     }
 }

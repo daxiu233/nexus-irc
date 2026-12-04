@@ -9,6 +9,7 @@ import {
   Copy,
   Hash,
   Languages,
+  LogOut,
   MessageSquare,
   MoreHorizontal,
   Plus,
@@ -113,6 +114,8 @@ function ChannelActions({
 }) {
   const toggleFavorite = useChatStore((state) => state.toggleFavorite);
   const toggleTranslation = useChatStore((state) => state.toggleTranslation);
+  const joinChannel = useChatStore((state) => state.joinChannel);
+  const leaveChannel = useChatStore((state) => state.leaveChannel);
   const markConversationRead = useChatStore((state) => state.markConversationRead);
   const openSettings = useAppStore((state) => state.openSettings);
   const pushToast = useAppStore((state) => state.pushToast);
@@ -163,6 +166,22 @@ function ChannelActions({
             <Languages className="h-3.5 w-3.5" />
             {conversation.translationEnabled ? "暂停自动翻译" : "启用自动翻译"}
           </DropdownMenu.Item>
+          {conversation.kind === "channel" ? (
+            <DropdownMenu.Item
+              className="menu-item"
+              onSelect={() => {
+                if (conversation.isJoined) void leaveChannel(conversation.id);
+                else void joinChannel(conversation.serverId, conversation.name);
+              }}
+            >
+              {conversation.isJoined ? (
+                <LogOut className="h-3.5 w-3.5" />
+              ) : (
+                <Hash className="h-3.5 w-3.5" />
+              )}
+              {conversation.isJoined ? "离开频道" : "重新加入频道"}
+            </DropdownMenu.Item>
+          ) : null}
           <DropdownMenu.Item
             className="menu-item"
             onSelect={() => {

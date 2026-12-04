@@ -778,3 +778,25 @@ pub async fn import_workspace(
         conversations: conversation_count,
     })
 }
+
+#[tauri::command]
+pub async fn export_workspace_file(path: String, payload: String) -> AppResult<()> {
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        return Err(AppError::invalid("export path is required"));
+    }
+    let is_json = std::path::Path::new(trimmed_path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    if !is_json {
+        return Err(AppError::invalid("export path must end with .json"));
+    }
+    let import: WorkspaceImport = serde_json::from_str(&payload)
+        .map_err(|error| AppError::invalid(format!("invalid workspace payload: {error}")))?;
+    if import.format != "nexus-irc-workspace" {
+        return Err(AppError::invalid("not a Nexus IRC workspace payload"));
+    }
+    tokio::fs::write(trimmed_path, payload.as_bytes()).await?;
+    Ok(())
+}

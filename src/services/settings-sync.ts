@@ -2,7 +2,7 @@ import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
-import type { ProviderConfig, ProviderHealth, ServerConfig } from "@/types/ipc";
+import type { Conversation, ProviderConfig, ProviderHealth, ServerConfig } from "@/types/ipc";
 
 /**
  * The settings window is a separate webview with its own JS context and its
@@ -42,6 +42,7 @@ export interface SettingsSyncPayload {
   providers?: ProviderConfig[];
   providerHealth?: Record<string, ProviderHealth>;
   serverConfigs?: ServerConfig[];
+  conversations?: Conversation[];
 }
 
 const sourceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -66,6 +67,7 @@ export function applyRemoteSettings(payload: SettingsSyncPayload): void {
     const chatPatch: Partial<ReturnType<typeof useChatStore.getState>> = {};
     if (payload.providers) chatPatch.providers = payload.providers;
     if (payload.providerHealth) chatPatch.providerHealth = payload.providerHealth;
+    if (payload.conversations) chatPatch.conversations = payload.conversations;
     if (payload.serverConfigs) {
       const byId = new Map(payload.serverConfigs.map((config) => [config.id, config]));
       chatPatch.servers = useChatStore
@@ -139,11 +141,15 @@ export async function subscribeSettingsSync(): Promise<() => void> {
       }
       if (
         next.servers !== previous.servers &&
+        next.servers.length === previous.servers.length &&
         next.servers.some(
           (server, index) => server.config !== previous.servers[index]?.config,
         )
       ) {
         payload.serverConfigs = next.servers.map((server) => server.config);
+      }
+      if (next.conversations !== previous.conversations) {
+        payload.conversations = next.conversations;
       }
       if (Object.keys(payload).length > 0) broadcast(payload);
     }),

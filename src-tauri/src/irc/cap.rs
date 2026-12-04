@@ -13,6 +13,7 @@ pub const REQUESTED_CAPABILITIES: &[&str] = &[
     "batch",
     "echo-message",
     "cap-notify",
+    "chathistory",
     "draft/chathistory",
 ];
 

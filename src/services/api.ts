@@ -66,6 +66,11 @@ export async function importWorkspace(payload: string): Promise<ImportSummary> {
   return invoke<ImportSummary>("import_workspace", { payload });
 }
 
+export async function exportWorkspaceFile(path: string, payload: string): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("export_workspace_file", { path, payload });
+}
+
 export async function listMessages(
   conversationId: string,
   options: { limit?: number; before?: number | null } = {},
@@ -184,6 +189,11 @@ export async function setServerSecret(
 export async function updateServer(server: ServerConfig): Promise<ServerConfig> {
   if (isDemoMode()) return structuredClone(server);
   return invoke<ServerConfig>("update_server", { server });
+}
+
+export async function deleteServer(serverId: string): Promise<void> {
+  if (isDemoMode()) return;
+  await invoke("delete_server", { serverId });
 }
 
 export async function listProxies(): Promise<ProxyConfig[]> {

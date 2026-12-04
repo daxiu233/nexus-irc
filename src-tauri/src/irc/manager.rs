@@ -1546,4 +1546,106 @@ mod tests {
         manager.disconnect("test-server").await.expect("disconnect");
         mock_task.abort();
     }
+
+    #[tokio::test]
+    async fn join_requests_chathistory_when_negotiated() {
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind mock irc");
+        let port = listener.local_addr().expect("local addr").port();
+        let (line_tx, mut client_lines) = mpsc::unbounded_channel::<String>();
+        let (inject_tx, mut inject_rx) = mpsc::unbounded_channel::<String>();
+
+        let mock_task = tokio::spawn(async move {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let (read_half, write_half) = socket.into_split();
+            let writer = tokio::spawn(async move {
+                let mut writer = BufWriter::new(write_half);
+                while let Some(line) = inject_rx.recv().await {
+                    if writer.write_all(line.as_bytes()).await.is_err()
+                        || writer.write_all(b"\r\n").await.is_err()
+                        || writer.flush().await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+
+            let mut lines = BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = line_tx.send(line.clone());
+                let upper = line.to_ascii_uppercase();
+                if upper.starts_with("CAP LS") {
+                    let _ = inject_tx.send(
+                        ":mock CAP * LS :multi-prefix batch server-time draft/chathistory"
+                            .to_string(),
+                    );
+                } else if upper.starts_with("CAP REQ") {
+                    let caps = line.split_once(':').map(|(_, v)| v).unwrap_or_default();
+                    let _ = inject_tx.send(format!(":mock CAP * ACK :{caps}"));
+                } else if upper.starts_with("CAP END") {
+                    let _ = inject_tx.send(":mock 001 tester :Welcome".to_string());
+                    let _ = inject_tx.send(":tester!u@h JOIN #test".to_string());
+                }
+            }
+            writer.abort();
+        });
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage");
+        let config = test_config(port);
+        storage.save_server(&config).await.expect("save server");
+
+        let storage = Arc::new(storage);
+        let credentials = Arc::new(MemorySecretStore::new());
+        let events = EventBus::new(128);
+        let manager = IrcManager::new(storage, credentials, events);
+        manager.connect(config).await.expect("connect");
+
+        let cmd = recv_until(
+            &mut client_lines,
+            "CHATHISTORY LATEST #test * 50",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(cmd, "CHATHISTORY LATEST #test * 50");
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn send_raw_quit_stops_session_without_reconnecting() {
+        let (_directory, _storage, manager, mut event_rx, mut client_lines, _inject, mock_task) =
+            connect_mock(128).await;
+
+        manager
+            .send_raw("test-server", "QUIT :manual exit")
+            .await
+            .expect("send raw QUIT");
+        let quit_line = recv_until(
+            &mut client_lines,
+            "QUIT :manual exit",
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(quit_line, "QUIT :manual exit");
+        assert!(
+            wait_for_status(
+                &mut event_rx,
+                ConnectionState::Disconnected,
+                Duration::from_secs(5)
+            )
+            .await
+        );
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(manager.statuses().len(), 1);
+        assert_eq!(manager.statuses()[0].state, ConnectionState::Disconnected);
+        mock_task.abort();
+    }
 }
