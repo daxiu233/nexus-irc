@@ -196,4 +196,24 @@ describe("chat store message performance paths", () => {
     append({ ...makeMessage("s2", "target", 3), content: "lo", serverMsgid: "nexus-seg:x:1:2" });
     expect(useChatStore.getState().messagesByConversation.target).toHaveLength(3);
   });
+
+  it("updates a translation without touching other conversations", () => {
+    const other = [makeMessage("o1", "other", 1)];
+    useChatStore.setState({
+      messagesByConversation: { other, target: [makeMessage("t1", "target", 1)] },
+    });
+    useChatStore.getState().updateTranslation("t1", {
+      status: "success",
+      content: "你好",
+      providerId: null,
+      providerName: null,
+      sourceLang: "en",
+      targetLang: "zh-CN",
+      error: null,
+      model: null,
+    });
+    const state = useChatStore.getState().messagesByConversation;
+    expect(state.other).toBe(other);
+    expect(state.target[0]!.translation?.content).toBe("你好");
+  });
 });

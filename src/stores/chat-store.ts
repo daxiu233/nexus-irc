@@ -1007,16 +1007,27 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   },
 
   updateTranslation: (messageId, translation) => {
-    set((state) => ({
-      messagesByConversation: Object.fromEntries(
-        Object.entries(state.messagesByConversation).map(([conversationId, messages]) => [
-          conversationId,
-          messages.map((message) =>
-            message.id === messageId ? { ...message, translation } : message,
-          ),
-        ]),
-      ),
-    }));
+    set((state) => {
+      // Touch only the conversation that holds the message, so every other
+      // list keeps its identity and does not re-render.
+      for (const [conversationId, messages] of Object.entries(
+        state.messagesByConversation,
+      )) {
+        if (!idsOf(messages).has(messageId)) continue;
+        const index = messages.findIndex((message) => message.id === messageId);
+        if (index < 0) return state;
+        const next = messages.slice();
+        next[index] = { ...messages[index]!, translation };
+        messageIdIndex.set(next, idsOf(messages));
+        return {
+          messagesByConversation: {
+            ...state.messagesByConversation,
+            [conversationId]: next,
+          },
+        };
+      }
+      return state;
+    });
   },
 
   upsertConversation: (conversation) => {
