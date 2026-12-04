@@ -47,7 +47,7 @@ impl GoogleCloudProvider {
 
     fn with_key(&self, base: &str) -> Result<Url, TranslateError> {
         let mut url = Url::parse(base)
-            .map_err(|error| TranslateError::InvalidRequest(format!("invalid URL: {error}")))?;
+            .map_err(|error| TranslateError::InvalidRequest(format!("地址无效：{error}")))?;
         url.query_pairs_mut().append_pair("key", &self.secret);
         Ok(url)
     }
@@ -146,7 +146,7 @@ impl TranslationProvider for GoogleCloudProvider {
             .translations
             .into_iter()
             .next()
-            .ok_or_else(|| TranslateError::Parse("missing translations array".to_string()))?;
+            .ok_or_else(|| TranslateError::Parse("响应缺少 translations 数组".to_string()))?;
         Ok(TranslateResponse {
             translated_text: common::decode_html_entities(&translation.translated_text),
             detected_source_lang: translation.detected_source_language.map(LanguageTag::new),

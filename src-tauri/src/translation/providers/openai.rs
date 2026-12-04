@@ -74,7 +74,7 @@ impl OpenAiProvider {
         headers.insert(AUTHORIZATION, value);
         if let Some(organization) = self.organization.as_ref() {
             let value = HeaderValue::from_str(organization)
-                .map_err(|_| TranslateError::InvalidRequest("invalid organization".to_string()))?;
+                .map_err(|_| TranslateError::InvalidRequest("组织名称无效".to_string()))?;
             headers.insert("OpenAI-Organization", value);
         }
         Ok(headers)
@@ -135,7 +135,7 @@ pub(crate) fn parse_chat_response(
         .choices
         .into_iter()
         .next()
-        .ok_or_else(|| TranslateError::Parse("missing choices array".to_string()))?;
+        .ok_or_else(|| TranslateError::Parse("响应缺少 choices 数组".to_string()))?;
     let text = choice
         .message
         .as_ref()
@@ -143,7 +143,7 @@ pub(crate) fn parse_chat_response(
         .and_then(content_to_text)
         .or(choice.text)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| TranslateError::Parse("missing translated content".to_string()))?;
+        .ok_or_else(|| TranslateError::Parse("响应缺少译文内容".to_string()))?;
     let usage = parsed.usage.map(|usage| Usage {
         characters: None,
         prompt_tokens: usage.prompt_tokens,

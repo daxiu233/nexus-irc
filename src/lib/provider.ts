@@ -5,11 +5,11 @@ export function providerKindLabel(kind: ProviderKind): string {
     case "deep_l":
       return "DeepL";
     case "google_cloud":
-      return "Google Cloud";
+      return "谷歌云翻译";
     case "open_ai":
       return "OpenAI";
     case "open_ai_compatible":
-      return "OpenAI Compatible";
+      return "OpenAI 兼容服务";
     case "ollama":
       return "Ollama";
     case "libre_translate":
@@ -41,13 +41,13 @@ export function providerRequiresBaseUrl(kind: ProviderKind): boolean {
 export function providerBaseUrlLabel(kind: ProviderKind): string {
   switch (kind) {
     case "open_ai_compatible":
-      return "API 地址";
+      return "接口地址";
     case "ollama":
       return "Ollama 地址";
     case "libre_translate":
       return "LibreTranslate 地址";
     default:
-      return "API 地址";
+      return "接口地址";
   }
 }
 
@@ -82,17 +82,17 @@ export function providerModelPlaceholder(kind: ProviderKind): string {
 export function providerKindDescription(kind: ProviderKind): string {
   switch (kind) {
     case "deep_l":
-      return "DeepL API Free 需要免费账号 Key；Pro 版可改用 api.deepl.com。翻译模型由 DeepL 固定提供。";
+      return "DeepL 免费版接口需要账号密钥；专业版可改用 api.deepl.com。翻译模型由 DeepL 固定提供。";
     case "google_cloud":
-      return "Google Cloud Translation 需要启用 Cloud Translation API 的 Key；不需要选择模型。";
+      return "谷歌云翻译需要启用 Cloud Translation 接口的密钥；不需要选择模型。";
     case "open_ai":
-      return "OpenAI 官方 API，需要 API Key；默认使用 gpt-4o-mini。";
+      return "OpenAI 官方接口，需要接口密钥；默认使用 gpt-4o-mini。";
     case "open_ai_compatible":
-      return "任意兼容 /v1/chat/completions 的服务。模型名必填；支持 /models 的服务可自动获取。";
+      return "任意兼容 /v1/chat/completions 接口的服务。模型名必填；支持 /models 接口的服务可自动获取。";
     case "ollama":
-      return "本地 Ollama，无需 API Key；默认地址 http://127.0.0.1:11434。";
+      return "本地 Ollama，无需接口密钥；默认地址 http://127.0.0.1:11434。";
     case "libre_translate":
-      return "可自建，无需 Key；公共实例可能要求 Key。无需选择模型。";
+      return "可自建，无需密钥；公共实例可能要求密钥。无需选择模型。";
   }
 }
 

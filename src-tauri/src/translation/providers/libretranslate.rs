@@ -166,7 +166,7 @@ impl TranslationProvider for LibreTranslateProvider {
 
     async fn health_check(&self) -> Result<(), TranslateError> {
         let mut url = Url::parse(&self.languages_url)
-            .map_err(|error| TranslateError::InvalidRequest(format!("invalid URL: {error}")))?;
+            .map_err(|error| TranslateError::InvalidRequest(format!("地址无效：{error}")))?;
         if let Some(api_key) = self.api_key.as_ref() {
             url.query_pairs_mut().append_pair("api_key", api_key);
         }

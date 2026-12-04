@@ -13,11 +13,11 @@ pub fn map_transport_error(error: reqwest::Error) -> TranslateError {
     if error.is_timeout() {
         TranslateError::Timeout
     } else if error.is_connect() {
-        TranslateError::Network("connection failed".to_string())
+        TranslateError::Network("连接失败".to_string())
     } else if error.is_decode() {
-        TranslateError::Parse("invalid response body".to_string())
+        TranslateError::Parse("响应内容无效".to_string())
     } else {
-        TranslateError::Network("request failed".to_string())
+        TranslateError::Network("请求失败".to_string())
     }
 }
 
@@ -52,7 +52,7 @@ pub fn status_error(status: StatusCode, body: &str, retry_after_ms: Option<u64>)
 pub fn error_message(body: &str) -> String {
     let trimmed = body.trim();
     if trimmed.is_empty() {
-        return "provider returned an empty error response".to_string();
+        return "服务商返回了空错误响应".to_string();
     }
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
         for pointer in [
@@ -115,21 +115,19 @@ pub fn validate_base_url(value: &str, allow_insecure: bool) -> Result<String, Tr
     let trimmed = value.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err(TranslateError::InvalidRequest(
-            "base URL is required".to_string(),
+            "接口地址不能为空".to_string(),
         ));
     }
     let parsed = Url::parse(trimmed)
-        .map_err(|error| TranslateError::InvalidRequest(format!("invalid base URL: {error}")))?;
+        .map_err(|error| TranslateError::InvalidRequest(format!("接口地址无效：{error}")))?;
     match parsed.scheme() {
         "https" => Ok(trimmed.to_string()),
         "http" if allow_insecure || is_local_host(&parsed) => Ok(trimmed.to_string()),
         "http" => Err(TranslateError::InvalidRequest(
-            "plain HTTP is only allowed for local or private-network hosts; use HTTPS or \
-             explicitly allow insecure HTTP for this provider"
-                .to_string(),
+            "远程主机仅允许 HTTPS；请使用 HTTPS，或为该服务商明确允许不安全的 HTTP".to_string(),
         )),
         other => Err(TranslateError::InvalidRequest(format!(
-            "unsupported URL scheme: {other}"
+            "不支持的地址协议：{other}"
         ))),
     }
 }

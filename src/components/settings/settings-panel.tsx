@@ -37,7 +37,7 @@ const SECTIONS: {
   { id: "appearance", label: "外观", icon: Palette },
   { id: "networks", label: "IRC 网络", icon: Server },
   { id: "translation", label: "翻译", icon: Languages },
-  { id: "providers", label: "AI 服务商", icon: Sparkles },
+  { id: "providers", label: "翻译服务商", icon: Sparkles },
   { id: "notifications", label: "通知", icon: Bell },
   { id: "privacy", label: "隐私", icon: Shield },
   { id: "data", label: "数据", icon: Database },

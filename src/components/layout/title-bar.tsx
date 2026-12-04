@@ -60,7 +60,7 @@ export function TitleBar() {
             </span>
           </>
         ) : (
-          <span>Workspace</span>
+          <span>工作区</span>
         )}
       </div>
 

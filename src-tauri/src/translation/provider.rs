@@ -110,25 +110,25 @@ pub use crate::models::ProviderCapabilities;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TranslateError {
-    #[error("provider authentication failed")]
+    #[error("服务商认证失败")]
     Auth,
-    #[error("provider rate limited")]
+    #[error("服务商请求过于频繁")]
     RateLimited { retry_after_ms: Option<u64> },
-    #[error("provider request timed out")]
+    #[error("服务商请求超时")]
     Timeout,
-    #[error("provider network error: {0}")]
+    #[error("服务商网络错误：{0}")]
     Network(String),
-    #[error("invalid provider request: {0}")]
+    #[error("服务商请求无效：{0}")]
     InvalidRequest(String),
-    #[error("unsupported language pair")]
+    #[error("不支持的语言组合")]
     UnsupportedLanguage,
-    #[error("content too large")]
+    #[error("内容过长")]
     ContentTooLarge,
-    #[error("provider unavailable: {0}")]
+    #[error("服务商不可用：{0}")]
     Unavailable(String),
-    #[error("response parse error: {0}")]
+    #[error("响应解析失败：{0}")]
     Parse(String),
-    #[error("request cancelled")]
+    #[error("请求已取消")]
     Cancelled,
 }
 

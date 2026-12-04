@@ -51,7 +51,7 @@ describe("Onboarding finish flow", () => {
   it("creates the full server config, then stores only the requested secrets", async () => {
     render(<Onboarding />);
 
-    fireEvent.change(screen.getByLabelText(/Server Password/), {
+    fireEvent.change(screen.getByLabelText(/服务器密码/), {
       target: { value: "server-pass" },
     });
     fireEvent.change(screen.getByLabelText(/SASL 密码/), {

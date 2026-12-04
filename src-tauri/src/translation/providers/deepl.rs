@@ -151,7 +151,7 @@ impl TranslationProvider for DeepLProvider {
             .translations
             .into_iter()
             .next()
-            .ok_or_else(|| TranslateError::Parse("missing translations array".to_string()))?;
+            .ok_or_else(|| TranslateError::Parse("响应缺少 translations 数组".to_string()))?;
         let detected_source_lang = translation
             .detected_source_language
             .map(|language| LanguageTag::new(language.to_ascii_lowercase()));

@@ -194,13 +194,13 @@ export function AppearanceSettings() {
     <div>
       <SettingsPageHeader
         title="外观"
-        description="主题、密度与面板布局。System 会跟随 macOS 的浅色/深色外观。"
+        description="主题、密度与面板布局。跟随系统时会使用 macOS 的浅色/深色外观。"
       />
 
       <SettingsGroup title="主题">
         <SettingsRow
           label="外观模式"
-          description="System 跟随系统外观；切换后立即应用到整个窗口。"
+          description="跟随系统外观；切换后立即应用到整个窗口。"
           control={
             <SettingsSegmented<Theme>
               value={theme}
@@ -286,7 +286,7 @@ export function NetworksSettings() {
       <div className="mb-5 flex items-start justify-between gap-6">
         <SettingsPageHeader
           title="IRC 网络"
-          description="管理服务器连接、TLS、昵称与认证方式。凭据保存在系统 Keychain。"
+          description="管理服务器连接、TLS、昵称与认证方式。凭据保存在系统钥匙串。"
         />
         <button
           type="button"
@@ -429,7 +429,7 @@ export function TranslationSettings() {
     <div>
       <SettingsPageHeader
         title="翻译"
-        description="每个频道可以独立设置目标语言、显示模式和 Provider。原文始终保留，翻译失败不会影响 IRC 收发。"
+        description="每个频道可以独立设置目标语言、显示模式和服务商。原文始终保留，翻译失败不会影响 IRC 收发。"
       />
 
       {activeConversation ? (
@@ -479,7 +479,7 @@ export function TranslationSettings() {
           />
           <SettingsRow
             label="翻译服务"
-            description="频道级 Provider 覆盖默认服务。"
+            description="频道级服务商覆盖默认服务。"
             control={
               <SettingsSelect
                 value={activeConversation.providerId ?? ""}
@@ -495,7 +495,7 @@ export function TranslationSettings() {
           />
           <SettingsRow
             label="上下文翻译"
-            description="把相邻消息作为上下文发送给支持该能力的 Provider。"
+            description="把相邻消息作为上下文发送给支持该能力的服务商。"
             control={
               <Switch
                 checked={activeConversation.contextEnabled}
@@ -613,7 +613,7 @@ export function NotificationsSettings() {
         />
         <SettingsRow
           label="关键词"
-          description="命中自定义关键词时提醒；关键词管理将在 Phase 1 加入。"
+          description="命中自定义关键词时提醒；关键词管理将在后续版本加入。"
           control={
             <Switch
               checked={notifyKeywords}
@@ -652,7 +652,7 @@ export function PrivacySettings() {
       <SettingsGroup title="数据与翻译">
         <SettingsRow
           label="允许云端翻译"
-          description="关闭后仅允许本地 Provider（如 Ollama）；云端 Provider 会被禁用。"
+          description="关闭后仅允许本地服务商（如 Ollama）；云端服务商会被禁用。"
           control={
             <Switch
               checked={allowCloudTranslation}
@@ -674,7 +674,7 @@ export function PrivacySettings() {
         />
         <SettingsRow
           label="日志脱敏"
-          description="自动隐藏密码、API Key、Authorization 头和 SASL 负载。建议保持开启。"
+          description="自动隐藏密码、接口密钥、认证请求头和 SASL 负载。建议保持开启。"
           control={
             <Switch
               checked={redactSecrets}
@@ -688,7 +688,7 @@ export function PrivacySettings() {
       <SettingsGroup title="数据保留">
         <SettingsRow
           label="消息历史"
-          description="保存在本地 SQLite；默认不自动删除。Phase 1 将提供按网络或频道清理。"
+          description="保存在本地 SQLite；默认不自动删除。后续版本将提供按网络或频道清理。"
           control={<span className="text-[10px] text-[var(--text-tertiary)]">本地</span>}
         />
         <SettingsRow
@@ -876,7 +876,7 @@ export function DataSettings() {
         />
         <SettingsRow
           label="数据目录"
-          description="应用数据目录由 Tauri 管理；凭据存储在 macOS Keychain。"
+          description="应用数据目录由 Tauri 管理；凭据存储在 macOS 系统钥匙串。"
           control={
             <span className="inline-flex items-center gap-1 text-[10px] text-[var(--text-tertiary)]">
               <HardDrive className="h-3 w-3" />
@@ -909,7 +909,7 @@ export function AboutSettings() {
             Nexus IRC
           </div>
           <div className="mt-0.5 text-[10.5px] text-[var(--text-tertiary)]">
-            版本 0.1.0 · Phase 1 开发预览
+            版本 0.1.0 · 开发预览
           </div>
           <div className="mt-1 text-[10.5px] leading-4 text-[var(--text-secondary)]">
             现代 IRC，智能翻译，开放设计。macOS 优先，免费开源。
@@ -929,7 +929,7 @@ export function AboutSettings() {
         <SettingsRow
           label="技术栈"
           description="Tauri 2 · Rust · React 19 · TypeScript · SQLite"
-          control={<span className="font-mono text-[9.5px] text-[var(--text-tertiary)]">Phase 1</span>}
+          control={<span className="font-mono text-[9.5px] text-[var(--text-tertiary)]">开发预览</span>}
         />
         <SettingsRow
           label="许可证"
@@ -938,7 +938,7 @@ export function AboutSettings() {
         />
         <SettingsRow
           label="文档"
-          description="产品规格、UI/UX 规范、架构文档位于仓库 docs/ 目录。"
+          description="产品规格、界面与体验规范、架构文档位于仓库 docs/ 目录。"
           control={
             <span className="inline-flex items-center gap-1 text-[10px] text-[var(--text-tertiary)]">
               <BookOpen className="h-3 w-3" />
@@ -949,7 +949,7 @@ export function AboutSettings() {
       </SettingsGroup>
 
       <SettingsHint>
-        Nexus IRC 不要求注册账号。IRC 连接、翻译 Provider 与本地历史均由你控制。
+        Nexus IRC 不要求注册账号。IRC 连接、翻译服务商与本地历史均由你控制。
       </SettingsHint>
     </div>
   );

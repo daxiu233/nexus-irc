@@ -121,7 +121,7 @@ impl TranslationProvider for OllamaProvider {
         }
         let message = parsed
             .message
-            .ok_or_else(|| TranslateError::Parse("missing message content".to_string()))?;
+            .ok_or_else(|| TranslateError::Parse("响应缺少消息内容".to_string()))?;
         Ok(TranslateResponse {
             translated_text: message.content,
             detected_source_lang: None,

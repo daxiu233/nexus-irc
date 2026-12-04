@@ -98,7 +98,7 @@ export function JoinChannelDialog() {
                     }
                   }}
                   className="field h-[34px] pl-7 text-[14px]"
-                  placeholder="general"
+                  placeholder="例如 general"
                   aria-label="频道名"
                 />
               </div>

@@ -41,9 +41,9 @@ import type { ProviderConfig, ProviderInput, ProviderKind } from "@/types/ipc";
 
 const PROVIDER_KINDS: { value: ProviderKind; label: string }[] = [
   { value: "deep_l", label: "DeepL" },
-  { value: "google_cloud", label: "Google Cloud Translation" },
+  { value: "google_cloud", label: "谷歌云翻译" },
   { value: "open_ai", label: "OpenAI" },
-  { value: "open_ai_compatible", label: "OpenAI Compatible" },
+  { value: "open_ai_compatible", label: "OpenAI 兼容服务" },
   { value: "ollama", label: "Ollama" },
   { value: "libre_translate", label: "LibreTranslate" },
 ];
@@ -182,7 +182,7 @@ function ProviderFormDialog({
   const save = async () => {
     if (saving) return;
     if (providerRequiresBaseUrl(form.kind) && !form.baseUrl.trim()) {
-      setError("请填写 API 地址");
+      setError("请填写接口地址");
       return;
     }
     if (form.kind === "open_ai_compatible" && !form.model.trim()) {
@@ -190,7 +190,7 @@ function ProviderFormDialog({
       return;
     }
     if (requiresApiKey && !hasStoredSecret && !secret.trim()) {
-      setError("请填写 API Key");
+      setError("请填写接口密钥");
       return;
     }
     const name = form.name.trim() || providerKindLabel(form.kind);
@@ -239,7 +239,7 @@ function ProviderFormDialog({
                 {provider ? "编辑翻译服务" : "添加翻译服务"}
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-[12px] leading-5 text-[var(--text-tertiary)]">
-                API Key 会保存到系统凭据存储，不会写入偏好设置或日志。
+                接口密钥会保存到系统钥匙串，不会写入偏好设置或日志。
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
@@ -359,8 +359,8 @@ function ProviderFormDialog({
                 ) : (
                   <p className="text-[12px] leading-5 text-[var(--text-tertiary)]">
                     {requiresApiKey && !hasUsableSecret
-                      ? "填写 API Key 后可获取模型；也可以手动输入。"
-                      : "支持 OpenAI /models 或 Ollama /api/tags；获取失败时仍可手动输入。"}
+                      ? "填写接口密钥后可获取模型；也可以手动输入。"
+                      : "支持 OpenAI 的 /models 或 Ollama 的 /api/tags 接口；获取失败时仍可手动输入。"}
                   </p>
                 )}
               </div>
@@ -369,7 +369,7 @@ function ProviderFormDialog({
             {usesApiKey ? (
               <label className="block">
                 <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                  API Key
+                  接口密钥
                   {requiresApiKey ? (
                     <span className="text-[var(--red)]"> *</span>
                   ) : (
@@ -386,7 +386,7 @@ function ProviderFormDialog({
                   onChange={(event) => setSecret(event.target.value)}
                   placeholder={
                     hasStoredSecret
-                      ? "留空则保留现有 Key"
+                      ? "留空则保留现有密钥"
                       : requiresApiKey
                         ? "必填"
                         : "可选"
@@ -396,13 +396,13 @@ function ProviderFormDialog({
                 />
                 <p className="mt-1 text-[12px] leading-5 text-[var(--text-tertiary)]">
                   {requiresApiKey
-                    ? "必填，保存在 macOS Keychain。"
+                    ? "必填，保存在 macOS 系统钥匙串。"
                     : "可选；公共实例或私有部署要求时填写。"}
                 </p>
               </label>
             ) : (
               <p className="text-[12px] leading-5 text-[var(--text-tertiary)]">
-                Ollama 本地服务不需要 API Key。
+                Ollama 本地服务不需要接口密钥。
               </p>
             )}
 
@@ -436,7 +436,7 @@ function ProviderFormDialog({
             {needsInsecureHttpOptIn(form.kind, form.baseUrl) ? (
               <div className="flex items-start justify-between gap-3 rounded-lg border border-[var(--red)]/20 px-3 py-2">
                 <span className="text-[12px] leading-5 text-[var(--text-secondary)]">
-                  这是远程的 HTTP 地址：API Key 和消息内容会以明文传输。仅在你信任这段网络时开启。
+                  这是远程的 HTTP 地址：接口密钥和消息内容会以明文传输。仅在你信任这段网络时开启。
                 </span>
                 <Switch
                   checked={form.allowInsecureHttp}
@@ -549,8 +549,8 @@ export function ProviderSettings() {
     <div>
       <div className="mb-5 flex items-start justify-between gap-6">
         <SettingsPageHeader
-          title="AI 服务商"
-          description="配置翻译服务、默认服务与失败备用服务。OpenAI、OpenAI Compatible 与 Ollama 可自动获取模型列表。"
+          title="翻译服务商"
+          description="配置翻译服务、默认服务与失败备用服务。OpenAI、OpenAI 兼容服务与 Ollama 可自动获取模型列表。"
         />
         <button
           type="button"
@@ -566,7 +566,7 @@ export function ProviderSettings() {
         </button>
       </div>
 
-      <SettingsGroup title="已配置服务" description="API Key 使用系统 Keychain 存储，界面只显示是否已配置。">
+      <SettingsGroup title="已配置服务" description="接口密钥使用系统钥匙串存储，界面只显示是否已配置。">
         {providers.length === 0 ? (
           <div className="px-4 py-10 text-center text-[11.5px] text-[var(--text-tertiary)]">
             还没有翻译服务。添加 DeepL、OpenAI 或本地 Ollama 后即可开始翻译。
@@ -616,7 +616,7 @@ export function ProviderSettings() {
                         (health?.status === "ok" ? "可用" : "尚未测试")}
                       {health?.latencyMs != null ? ` · ${health.latencyMs} ms` : ""}
                     </span>
-                    <span>{provider.hasSecret ? "API Key 已保存" : "无需 API Key"}</span>
+                    <span>{provider.hasSecret ? "接口密钥已保存" : "无需接口密钥"}</span>
                   </div>
                 </div>
 
@@ -687,7 +687,7 @@ export function ProviderSettings() {
       <SettingsGroup title="故障转移">
         <SettingsRow
           label="自动切换备用服务"
-          description="默认服务失败或超时后，按备用服务顺序重试。当前 Phase 1 使用后端配置。"
+          description="默认服务失败或超时后，按备用服务顺序重试。当前版本使用后端配置。"
           control={
             <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--green)]">
               <CheckCircle2 className="h-3 w-3" />
@@ -697,7 +697,7 @@ export function ProviderSettings() {
         />
         <SettingsRow
           label="请求失败原因"
-          description="错误信息会写入结构化日志；界面只显示可读摘要，不包含 API Key 或请求正文。"
+          description="错误信息会写入结构化日志；界面只显示可读摘要，不包含接口密钥或请求正文。"
           control={
             <span className="text-[10px] text-[var(--text-tertiary)]">
               脱敏显示

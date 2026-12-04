@@ -283,11 +283,11 @@ export function Onboarding() {
     const next: Record<string, string> = {};
     if (!nick.trim()) next.nick = "请输入昵称";
     else if (hasWhitespace(nick.trim())) next.nick = "昵称不能包含空格";
-    if (!username.trim()) next.username = "请输入 Username / Ident";
+    if (!username.trim()) next.username = "请输入用户名（Ident）";
     else if (hasWhitespace(username.trim())) {
-      next.username = "Username / Ident 不能包含空格";
+      next.username = "用户名（Ident）不能包含空格";
     }
-    if (!realname.trim()) next.realname = "请输入 Real Name";
+    if (!realname.trim()) next.realname = "请输入真实姓名";
     return next;
   }, [nick, realname, username]);
 
@@ -630,7 +630,7 @@ export function Onboarding() {
 
         <div className="mt-14 max-w-[320px]">
           <div className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--accent)]">
-            Welcome
+            欢迎
           </div>
           <h1 className="mt-3 text-[32px] font-semibold leading-[1.16] tracking-[-0.035em] text-[var(--text-primary)]">
             连接社区，
@@ -657,7 +657,7 @@ export function Onboarding() {
             {
               icon: ShieldCheck,
               title: "本地优先",
-              detail: "历史保存在 SQLite，凭据进入 Keychain。",
+              detail: "历史保存在 SQLite，凭据进入系统钥匙串。",
             },
           ].map((item) => {
             const Icon = item.icon;
@@ -965,7 +965,7 @@ export function Onboarding() {
                 <StepHeading
                   step={1}
                   title="设置你的 IRC 身份"
-                  description="昵称会显示在频道成员列表中。Username / Ident 与 Real Name 会出现在 WHOIS 信息里。"
+                  description="昵称会显示在频道成员列表中。用户名（Ident）与真实姓名会出现在 WHOIS 信息里。"
                 />
 
                 <div className="mt-7 grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -979,7 +979,7 @@ export function Onboarding() {
                       value={nick}
                       onChange={(event) => setNick(event.target.value)}
                       onBlur={() => touch("nick")}
-                      placeholder="shimeng"
+                      placeholder="你的昵称"
                       spellCheck={false}
                       autoCapitalize="none"
                       aria-invalid={Boolean(
@@ -1021,7 +1021,7 @@ export function Onboarding() {
 
                   <label className="block" htmlFor="onboarding-username">
                     <span className="mb-1.5 block text-[13px] font-medium text-[var(--text-secondary)]">
-                      Username / Ident <span className="text-[var(--red)]">*</span>
+                      用户名（Ident） <span className="text-[var(--red)]">*</span>
                     </span>
                     <input
                       id="onboarding-username"
@@ -1029,7 +1029,7 @@ export function Onboarding() {
                       value={username}
                       onChange={(event) => setUsername(event.target.value)}
                       onBlur={() => touch("username")}
-                      placeholder="shimeng"
+                      placeholder="你的用户名"
                       spellCheck={false}
                       autoCapitalize="none"
                       aria-invalid={Boolean(
@@ -1051,7 +1051,7 @@ export function Onboarding() {
 
                   <label className="block" htmlFor="onboarding-realname">
                     <span className="mb-1.5 block text-[13px] font-medium text-[var(--text-secondary)]">
-                      Real Name <span className="text-[var(--red)]">*</span>
+                      真实姓名 <span className="text-[var(--red)]">*</span>
                     </span>
                     <input
                       id="onboarding-realname"
@@ -1092,7 +1092,7 @@ export function Onboarding() {
                         {nick.trim() || "未设置昵称"}
                       </div>
                       <div className="mt-0.5 break-words font-mono text-[12.5px] leading-5 text-[var(--text-tertiary)]">
-                        {username.trim() || "username"} · {realname.trim() || "Real Name"}
+                        {username.trim() || "用户名"} · {realname.trim() || "真实姓名"}
                       </div>
                       <div className="mt-1 break-words text-[12px] leading-5 text-[var(--text-quaternary)]">
                         备用昵称：{altNickSummary}
@@ -1124,7 +1124,7 @@ export function Onboarding() {
                     </div>
                     <label className="mt-4 block" htmlFor="onboarding-server-password">
                       <span className="mb-1.5 block text-[13px] font-medium text-[var(--text-secondary)]">
-                        Server Password
+                        服务器密码
                       </span>
                       <input
                         id="onboarding-server-password"
@@ -1174,7 +1174,7 @@ export function Onboarding() {
                             value={saslAccount}
                             onChange={(event) => setSaslAccount(event.target.value)}
                             onBlur={() => touch("saslAccount")}
-                            placeholder="account"
+                            placeholder="账号"
                             spellCheck={false}
                             autoCapitalize="none"
                             autoComplete="username"
@@ -1211,7 +1211,7 @@ export function Onboarding() {
                             value={saslPassword}
                             onChange={(event) => setSaslPassword(event.target.value)}
                             onBlur={() => touch("saslPassword")}
-                            placeholder="保存在 macOS Keychain"
+                            placeholder="保存在 macOS 系统钥匙串"
                             autoComplete="new-password"
                             aria-invalid={Boolean(
                               visibleError(
@@ -1314,7 +1314,7 @@ export function Onboarding() {
                           value={nickPassword}
                           onChange={(event) => setNickPassword(event.target.value)}
                           onBlur={() => touch("nickPassword")}
-                          placeholder="保存在 macOS Keychain"
+                          placeholder="保存在 macOS 系统钥匙串"
                           autoComplete="new-password"
                           aria-invalid={Boolean(
                             visibleError(
@@ -1356,7 +1356,7 @@ export function Onboarding() {
                   <div className="flex items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
                     <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--green)]" />
                     <p className="text-[12.5px] leading-5 text-[var(--text-tertiary)]">
-                      所有密码通过 macOS Keychain 保存，不写入 SQLite、配置文件或前端持久化状态。
+                      所有密码通过 macOS 系统钥匙串保存，不写入 SQLite、配置文件或前端持久化状态。
                       客户端证书路径保存在本地网络配置中。
                     </p>
                   </div>
@@ -1413,7 +1413,7 @@ export function Onboarding() {
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <label className="block" htmlFor="onboarding-encoding">
                         <span className="mb-1.5 block text-[13px] font-medium text-[var(--text-secondary)]">
-                          连接编码（Encoding）
+                          连接编码
                         </span>
                         <select
                           id="onboarding-encoding"
@@ -1599,7 +1599,7 @@ export function Onboarding() {
                             />
                             {provider.name} ·{" "}
                             {providerHealth[provider.id]?.message ?? "尚未测试连接"}
-                            {provider.hasSecret ? " · Key 已配置" : ""}
+                            {provider.hasSecret ? " · 密钥已配置" : ""}
                           </span>
                         </>
                       ) : null}
@@ -1678,7 +1678,7 @@ export function Onboarding() {
               {!canContinue
                 ? "请完成本页必填项"
                 : safeStep === 2
-                ? "密码仅保存在 macOS Keychain"
+                ? "密码仅保存在 macOS 系统钥匙串"
                 : "网络配置保存在本机"}
             </span>
             {safeStep < 3 ? (

@@ -7,6 +7,7 @@
 - SQLite message history, FTS5 search foundation, and Keychain-backed credentials.
 - Bilingual message UI with six translation provider adapters.
 - Provider-aware translation setup with optional model discovery for OpenAI, OpenAI Compatible, and Ollama.
+- Unified user-facing Chinese copy across onboarding, settings, and provider dialogs while retaining protocol and product names.
 - SOCKS5 and HTTP CONNECT proxy support with per-network assignment.
 - Editable global shortcuts with conflict detection and reset.
 - Settings opens in a separate native WebviewWindow.

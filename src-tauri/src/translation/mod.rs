@@ -222,9 +222,9 @@ impl TranslationService {
             .storage
             .get_message(&request.message_id)
             .await?
-            .ok_or_else(|| AppError::not_found("message not found"))?;
+            .ok_or_else(|| AppError::not_found("找不到消息"))?;
         if message.content.trim().is_empty() {
-            return Err(AppError::invalid("message content is empty"));
+            return Err(AppError::invalid("消息内容为空"));
         }
         let conversation = match message.conversation_id.as_deref() {
             Some(conversation_id) => self.inner.storage.get_conversation(conversation_id).await?,
@@ -278,11 +278,11 @@ impl TranslationService {
         request: DraftTranslationRequest,
     ) -> AppResult<TranslationResult> {
         if request.text.trim().is_empty() {
-            return Err(AppError::invalid("draft text is empty"));
+            return Err(AppError::invalid("草稿内容为空"));
         }
         let target = LanguageTag::new(request.target_lang);
         if target.as_str().is_empty() {
-            return Err(AppError::invalid("target language is required"));
+            return Err(AppError::invalid("目标语言不能为空"));
         }
         let source = request
             .source_lang
@@ -437,7 +437,7 @@ impl TranslationService {
             Err(_) => ProviderHealth {
                 provider_id: provider.config.id.clone(),
                 status: ProviderHealthStatus::Error,
-                message: Some("health check timed out".to_string()),
+                message: Some("健康检查超时".to_string()),
                 latency_ms: Some(started.elapsed().as_millis() as u64),
             },
         };
@@ -494,10 +494,7 @@ impl TranslationService {
         match request.kind {
             ProviderKind::OpenAi => {
                 let secret = secret.ok_or_else(|| {
-                    AppError::new(
-                        "translation_auth",
-                        "OpenAI API key is required to fetch models",
-                    )
+                    AppError::new("translation_auth", "获取 OpenAI 模型需要接口密钥")
                 })?;
                 let base = base_url.unwrap_or_else(|| "https://api.openai.com".to_string());
                 let base = common::validate_base_url(&base, false).map_err(AppError::from)?;
@@ -505,9 +502,8 @@ impl TranslationService {
                 fetch_model_ids(&self.inner.http, &common::openai_models_url(&base), headers).await
             }
             ProviderKind::OpenAiCompatible => {
-                let base = base_url.ok_or_else(|| {
-                    AppError::invalid("OpenAI Compatible requires an API base URL")
-                })?;
+                let base =
+                    base_url.ok_or_else(|| AppError::invalid("OpenAI 兼容服务需要接口地址"))?;
                 let base =
                     common::validate_base_url(&base, allow_insecure).map_err(AppError::from)?;
                 let headers = model_headers(secret.as_deref(), &config)?;
@@ -520,9 +516,7 @@ impl TranslationService {
                 let headers = model_headers(None, &config)?;
                 fetch_model_ids(&self.inner.http, &common::ollama_tags_url(&base), headers).await
             }
-            _ => Err(AppError::invalid(
-                "this translation provider does not expose a model list",
-            )),
+            _ => Err(AppError::invalid("该翻译服务商不提供模型列表")),
         }
     }
 
@@ -760,9 +754,7 @@ async fn call_with_retries(
                 }
                 return Ok(response);
             }
-            Ok(Ok(_)) => {
-                TranslateError::Parse("provider returned an empty translation".to_string())
-            }
+            Ok(Ok(_)) => TranslateError::Parse("服务商返回了空译文".to_string()),
             Ok(Err(error)) => error,
             Err(_) => TranslateError::Timeout,
         };
@@ -790,7 +782,7 @@ async fn call_with_retries(
             .min(Duration::from_millis(inner.config.max_retry_delay_ms));
         tokio::time::sleep(delay).await;
     }
-    Err(last_error.unwrap_or_else(|| TranslateError::Unavailable("translation failed".to_string())))
+    Err(last_error.unwrap_or_else(|| TranslateError::Unavailable("翻译失败".to_string())))
 }
 
 fn backoff(base_ms: u64, attempt: u32) -> Duration {
@@ -839,7 +831,7 @@ async fn build_loaded_provider(
             .storage
             .get_provider(provider_id)
             .await?
-            .ok_or_else(|| AppError::not_found("translation provider not found"))?,
+            .ok_or_else(|| AppError::not_found("找不到翻译服务商"))?,
         None => {
             let providers = inner.storage.list_providers().await?;
             providers
@@ -854,13 +846,11 @@ async fn build_loaded_provider(
                         2
                     }
                 })
-                .ok_or_else(|| {
-                    AppError::unavailable("no enabled translation provider configured")
-                })?
+                .ok_or_else(|| AppError::unavailable("没有启用可用的翻译服务商"))?
         }
     };
     if !config.enabled {
-        return Err(AppError::unavailable("translation provider is disabled"));
+        return Err(AppError::unavailable("翻译服务商已禁用"));
     }
     let secret_ref = inner.storage.provider_secret_ref(&config.id).await?;
     let secret = match secret_ref {
@@ -873,7 +863,7 @@ async fn build_loaded_provider(
     if config.has_secret && secret.is_none() {
         return Err(AppError::new(
             "translation_auth",
-            "provider secret is missing from the credential store",
+            "系统钥匙串中缺少服务商密钥",
         ));
     }
     let provider =
@@ -899,24 +889,22 @@ fn model_headers(secret: Option<&str>, config: &Value) -> AppResult<HeaderMap> {
         headers.insert(AUTHORIZATION, value);
     }
     if let Some(organization) = config.get("organization").and_then(Value::as_str) {
-        let value = HeaderValue::from_str(organization).map_err(|_| {
-            AppError::invalid("provider organization contains invalid header characters")
-        })?;
+        let value = HeaderValue::from_str(organization)
+            .map_err(|_| AppError::invalid("服务商组织名称包含无效的请求头字符"))?;
         headers.insert("OpenAI-Organization", value);
     }
     if let Some(extra) = config.get("headers") {
         let object = extra
             .as_object()
-            .ok_or_else(|| AppError::invalid("provider headers must be an object"))?;
+            .ok_or_else(|| AppError::invalid("服务商请求头必须是对象"))?;
         for (name, value) in object {
             let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| AppError::invalid(format!("invalid provider header name: {name}")))?;
-            let value = value.as_str().ok_or_else(|| {
-                AppError::invalid(format!("provider header {name} must be a string"))
-            })?;
-            let mut value = HeaderValue::from_str(value).map_err(|_| {
-                AppError::invalid(format!("provider header {name} has an invalid value"))
-            })?;
+                .map_err(|_| AppError::invalid(format!("服务商请求头名称无效：{name}")))?;
+            let value = value
+                .as_str()
+                .ok_or_else(|| AppError::invalid(format!("服务商请求头 {name} 必须是字符串")))?;
+            let mut value = HeaderValue::from_str(value)
+                .map_err(|_| AppError::invalid(format!("服务商请求头 {name} 的值无效")))?;
             value.set_sensitive(true);
             headers.insert(name, value);
         }
@@ -983,9 +971,7 @@ fn parse_model_ids(body: &str) -> Result<Vec<String>, TranslateError> {
     models.sort_by_key(|model| model.to_ascii_lowercase());
     models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     if models.is_empty() {
-        return Err(TranslateError::Parse(
-            "provider returned no models".to_string(),
-        ));
+        return Err(TranslateError::Parse("服务商没有返回任何模型".to_string()));
     }
     Ok(models)
 }

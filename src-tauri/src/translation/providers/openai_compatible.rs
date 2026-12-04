@@ -29,12 +29,12 @@ impl OpenAiCompatibleProvider {
         let base = config
             .base_url
             .clone()
-            .ok_or_else(|| TranslateError::InvalidRequest("base URL is required".to_string()))?;
+            .ok_or_else(|| TranslateError::InvalidRequest("接口地址不能为空".to_string()))?;
         let base = common::validate_base_url(&base, common::allows_insecure_http(&config.config))?;
         let mut meta = ProviderMeta::from_config(config);
         if meta.model.is_none() {
             return Err(TranslateError::InvalidRequest(
-                "model is required".to_string(),
+                "模型名称不能为空".to_string(),
             ));
         }
         let secret = secret.filter(|value| !value.trim().is_empty());
@@ -44,21 +44,19 @@ impl OpenAiCompatibleProvider {
             headers.insert(AUTHORIZATION, value);
         }
         if let Some(extra) = config.config.get("headers") {
-            let object = extra.as_object().ok_or_else(|| {
-                TranslateError::InvalidRequest("headers must be an object".to_string())
-            })?;
+            let object = extra
+                .as_object()
+                .ok_or_else(|| TranslateError::InvalidRequest("请求头必须是对象".to_string()))?;
             for (name, value) in object {
                 let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-                    TranslateError::InvalidRequest(format!("invalid header name: {name}"))
+                    TranslateError::InvalidRequest(format!("请求头名称无效：{name}"))
                 })?;
                 let value = value.as_str().ok_or_else(|| {
-                    TranslateError::InvalidRequest(format!(
-                        "header value for {name} must be a string"
-                    ))
+                    TranslateError::InvalidRequest(format!("请求头 {name} 的值必须是字符串"))
                 })?;
                 // Extra headers usually carry credentials (api-key, x-api-key).
                 let mut value = HeaderValue::from_str(value).map_err(|_| {
-                    TranslateError::InvalidRequest(format!("invalid header value for {name}"))
+                    TranslateError::InvalidRequest(format!("请求头 {name} 的值无效"))
                 })?;
                 value.set_sensitive(true);
                 headers.insert(name, value);

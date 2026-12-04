@@ -128,7 +128,7 @@ export function ProxySettings() {
   return (
     <SettingsGroup
       title="代理服务器"
-      description="支持 SOCKS5 和 HTTP CONNECT。密码保存在 macOS Keychain，修改后需重新连接网络。"
+      description="支持 SOCKS5 和 HTTP CONNECT。密码保存在 macOS 系统钥匙串，修改后需重新连接网络。"
     >
       {loading ? (
         <div className="px-4 py-6 text-center text-[12.5px] text-[var(--text-tertiary)]">
@@ -252,7 +252,7 @@ export function ProxySettings() {
                     username: event.target.value || null,
                   })
                 }
-                placeholder="proxy-user"
+                placeholder="代理用户名"
               />
             </label>
             <label className="block">
