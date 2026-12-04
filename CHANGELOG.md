@@ -18,3 +18,6 @@
 - Light, dark, and system themes; command palette; onboarding; settings.
 - Native notification service for mentions and direct messages, with Dock unread badge.
 - GitHub Actions CI and unsigned `.app` bundling.
+- Opt-in auto-translation defaults, backend `allowCloudTranslation` enforcement, origin-scoped provider secret handling, and proxy preservation on workspace re-import.
+- Fixed `/me` CTCP ACTION segmentation/echo deduplication, pre-flight wire-encoding checks, ISUPPORT `CHANMODES` parsing, strict SASL enforcement, and stable-connection reconnect backoff reset.
+- Keyed FTS5 triggers on `messages.rowid`, added lightweight conversation lookup on the auto-translation path, bounded per-conversation in-memory message history, lazy-loaded browser demo data out of the desktop bundle, and enforced zero `clippy` warnings in CI.
