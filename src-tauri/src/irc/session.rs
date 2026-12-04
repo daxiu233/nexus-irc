@@ -1886,7 +1886,7 @@ impl SessionRuntime {
             .batch()
             .is_some_and(|reference| ctx.batches.is_chathistory(reference));
         let content = parse_ctcp(text)
-            .map(|ctcp| ctcp.command.to_string())
+            .map(ctcp_reply_text)
             .unwrap_or_else(|| text.to_string());
         let chat_message = self.build_message(
             conversation.map(|conversation| conversation.id),
@@ -3014,6 +3014,28 @@ fn reply_not_connected(command: SessionCommand) {
     }
 }
 
+/// Display text of a CTCP reply (NOTICE): the command plus its arguments,
+/// so VERSION/PING/TIME answers are visible. PING replies also show the
+/// round-trip time when the argument is our millisecond timestamp.
+fn ctcp_reply_text(ctcp: crate::irc::parser::CtcpMessage<'_>) -> String {
+    let Some(arguments) = ctcp
+        .arguments
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return ctcp.command.to_string();
+    };
+    if ctcp.command.eq_ignore_ascii_case("PING") {
+        if let Ok(sent) = arguments.parse::<i64>() {
+            let elapsed = now_ms() - sent;
+            if (0..600_000).contains(&elapsed) {
+                return format!("{} {arguments} ({elapsed} ms)", ctcp.command);
+            }
+        }
+    }
+    format!("{} {arguments}", ctcp.command)
+}
+
 /// Server-buffer text for an informational numeric: the arguments without
 /// our own nick (always first), or the bare code when nothing is left.
 fn server_info_text(code: u16, args: &[String]) -> String {
@@ -3122,6 +3144,18 @@ mod tests {
         assert!(!limiter.allow("dave", start), "global limit");
         let later = start + CTCP_WINDOW;
         assert!(limiter.allow("alice", later), "window slides");
+    }
+
+    #[test]
+    fn ctcp_reply_text_keeps_arguments() {
+        let version = crate::irc::parser::parse_ctcp("\u{1}VERSION HexChat 2.16\u{1}").unwrap();
+        assert_eq!(ctcp_reply_text(version), "VERSION HexChat 2.16");
+        let bare = crate::irc::parser::parse_ctcp("\u{1}FINGER\u{1}").unwrap();
+        assert_eq!(ctcp_reply_text(bare), "FINGER");
+        let sent = (now_ms() - 42).to_string();
+        let line = format!("\u{1}PING {sent}\u{1}");
+        let ping = crate::irc::parser::parse_ctcp(&line).unwrap();
+        assert!(ctcp_reply_text(ping).starts_with(&format!("PING {sent} (")));
     }
 
     #[test]
