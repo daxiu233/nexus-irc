@@ -20,7 +20,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, serverInitials } from "@/stores/chat-store";
 import type { Conversation } from "@/types/ipc";
 import { isImeComposing } from "@/lib/composer";
 import { connectionLabel } from "@/components/layout/network-rail";
@@ -475,7 +475,7 @@ export function ChannelSidebar({ width }: ChannelSidebarProps) {
           className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[6px] bg-[var(--bg-elevated)] text-[9px] font-bold text-[var(--text-secondary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
           aria-hidden="true"
         >
-          {activeServer?.config.name.slice(0, 2).toLocaleUpperCase() ?? "IRC"}
+          {activeServer ? serverInitials(activeServer.config.name).toLocaleUpperCase() : "IRC"}
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">

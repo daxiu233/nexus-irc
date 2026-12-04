@@ -59,7 +59,7 @@ export function NetworkRail() {
                 onClick={() => void selectServer(server.config.id)}
               >
                 <span className="rail-server-icon">
-                  {serverInitials(server.config.name)}
+                  {serverInitials(server.config.name).toLocaleUpperCase()}
                 </span>
                 <span
                   className="connection-dot"

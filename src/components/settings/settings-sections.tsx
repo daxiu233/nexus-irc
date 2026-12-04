@@ -28,7 +28,7 @@ import { ShortcutSettings } from "@/components/settings/shortcut-settings";
 import { importWorkspace } from "@/services/api";
 import { displayModeLabel, languageLabel } from "@/lib/provider";
 import { useAppStore } from "@/stores/app-store";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, serverInitials } from "@/stores/chat-store";
 import type {
   ConnectionState,
   DisplayMode,
@@ -312,7 +312,7 @@ export function NetworksSettings() {
                   className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-hover)] text-[10px] font-bold text-[var(--text-secondary)]"
                   aria-hidden="true"
                 >
-                  {server.config.name.slice(0, 2).toLocaleUpperCase()}
+                  {serverInitials(server.config.name).toLocaleUpperCase()}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
