@@ -6,6 +6,7 @@
 - Real IRC connection with TLS, CAP/SASL, multi-server supervision, reconnect, and member tracking.
 - SQLite message history, FTS5 search foundation, and Keychain-backed credentials.
 - Bilingual message UI with six translation provider adapters.
+- Provider-aware translation setup with optional model discovery for OpenAI, OpenAI Compatible, and Ollama.
 - SOCKS5 and HTTP CONNECT proxy support with per-network assignment.
 - Editable global shortcuts with conflict detection and reset.
 - Settings opens in a separate native WebviewWindow.

@@ -2,9 +2,9 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     Bootstrap, ConnectionStatus, ConnectionTestResult, Conversation, DraftTranslationRequest,
     ImportSummary, JoinPartRequest, Member, MessagePage, Preferences, ProviderConfig,
-    ProviderHealth, ProviderHealthStatus, ProviderInput, ProviderSecretInput, ProxyConfig,
-    ProxyInput, SearchHit, SendMessageRequest, ServerConfig, ServerView, TranslateMessageRequest,
-    TranslationResult, TranslationView, WorkspaceImport,
+    ProviderHealth, ProviderHealthStatus, ProviderInput, ProviderModelsRequest,
+    ProviderSecretInput, ProxyConfig, ProxyInput, SearchHit, SendMessageRequest, ServerConfig,
+    ServerView, TranslateMessageRequest, TranslationResult, TranslationView, WorkspaceImport,
 };
 use crate::state::AppState;
 use std::collections::{HashMap, HashSet};
@@ -465,6 +465,14 @@ pub async fn test_provider(
     provider_id: String,
 ) -> AppResult<ProviderHealth> {
     state.translation.test_provider(&provider_id).await
+}
+
+#[tauri::command]
+pub async fn list_provider_models(
+    state: State<'_, AppState>,
+    request: ProviderModelsRequest,
+) -> AppResult<Vec<String>> {
+    state.translation.list_models(request).await
 }
 
 #[tauri::command]

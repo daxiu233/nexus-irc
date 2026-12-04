@@ -526,6 +526,17 @@ pub struct ProviderSecretInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProviderModelsRequest {
+    pub id: Option<String>,
+    pub kind: ProviderKind,
+    pub base_url: Option<String>,
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub config: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TranslationResult {
     pub text: String,
     pub detected_source_lang: Option<String>,

@@ -19,6 +19,7 @@ import type {
   MessagePage,
   Preferences,
   ProviderConfig,
+  ProviderModelsRequest,
   ProviderHealth,
   ProviderInput,
   ProxyConfig,
@@ -321,6 +322,18 @@ export async function testProvider(providerId: string): Promise<ProviderHealth> 
     };
   }
   return invoke<ProviderHealth>("test_provider", { providerId });
+}
+
+export async function listProviderModels(
+  request: ProviderModelsRequest,
+): Promise<string[]> {
+  if (isDemoMode()) {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    return request.kind === "ollama"
+      ? ["llama3.1:latest", "qwen2.5:7b", "mistral:7b"]
+      : ["gpt-4o-mini", "gpt-4.1-mini", "o4-mini"];
+  }
+  return invoke<string[]>("list_provider_models", { request });
 }
 
 export async function saveProvider(input: ProviderInput): Promise<ProviderConfig> {

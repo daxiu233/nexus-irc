@@ -6,6 +6,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Star,
   StarOff,
   TestTube2,
@@ -20,7 +21,19 @@ import {
 } from "@/components/settings/settings-controls";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/errors";
-import { needsInsecureHttpOptIn, providerInitial, providerKindLabel } from "@/lib/provider";
+import {
+  needsInsecureHttpOptIn,
+  providerBaseUrlLabel,
+  providerBaseUrlPlaceholder,
+  providerInitial,
+  providerKindDescription,
+  providerKindLabel,
+  providerModelPlaceholder,
+  providerRequiresApiKey,
+  providerRequiresBaseUrl,
+  providerUsesApiKey,
+  providerUsesModels,
+} from "@/lib/provider";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -86,6 +99,9 @@ function ProviderFormDialog({
   const [secret, setSecret] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -93,7 +109,15 @@ function ProviderFormDialog({
     setSecret("");
     setSaving(false);
     setError(null);
+    setModels([]);
+    setLoadingModels(false);
+    setModelsError(null);
   }, [open, provider]);
+
+  useEffect(() => {
+    setModels([]);
+    setModelsError(null);
+  }, [form.kind, form.baseUrl, secret]);
 
   const update = <K extends keyof ProviderFormState>(
     key: K,
@@ -103,12 +127,72 @@ function ProviderFormDialog({
       const next = { ...current, [key]: value };
       if (key === "isDefault" && value === true) next.isFallback = false;
       if (key === "isFallback" && value === true) next.isDefault = false;
+      if (key === "kind") {
+        next.baseUrl = "";
+        next.model = "";
+        next.allowInsecureHttp = false;
+      }
       return next;
     });
+    if (key === "kind") {
+      setSecret("");
+      setModels([]);
+      setModelsError(null);
+    }
+  };
+
+  const usesModels = providerUsesModels(form.kind);
+  const usesApiKey = providerUsesApiKey(form.kind);
+  const requiresApiKey = providerRequiresApiKey(form.kind);
+  const hasStoredSecret = Boolean(provider?.hasSecret && provider.kind === form.kind);
+  const hasUsableSecret = Boolean(secret.trim()) || hasStoredSecret;
+  const canFetchModels =
+    usesModels &&
+    (!providerRequiresBaseUrl(form.kind) || Boolean(form.baseUrl.trim())) &&
+    (!requiresApiKey || hasUsableSecret);
+
+  const fetchModels = async () => {
+    if (!canFetchModels || loadingModels) return;
+    setLoadingModels(true);
+    setModelsError(null);
+    setModels([]);
+    try {
+      const fetched = await api.listProviderModels({
+        id: provider?.id ?? null,
+        kind: form.kind,
+        baseUrl: form.baseUrl.trim() || null,
+        secret: secret.trim() || null,
+        config: {
+          ...(provider?.config ?? {}),
+          allowInsecureHttp: form.allowInsecureHttp,
+        },
+      });
+      setModels(fetched);
+      if (fetched.length === 1) {
+        update("model", fetched[0]);
+      }
+      pushToast(`已获取 ${fetched.length} 个模型`, "success");
+    } catch (fetchError) {
+      setModelsError(errorMessage(fetchError));
+    } finally {
+      setLoadingModels(false);
+    }
   };
 
   const save = async () => {
     if (saving) return;
+    if (providerRequiresBaseUrl(form.kind) && !form.baseUrl.trim()) {
+      setError("请填写 API 地址");
+      return;
+    }
+    if (form.kind === "open_ai_compatible" && !form.model.trim()) {
+      setError("请填写模型名称，或先获取模型");
+      return;
+    }
+    if (requiresApiKey && !hasStoredSecret && !secret.trim()) {
+      setError("请填写 API Key");
+      return;
+    }
     const name = form.name.trim() || providerKindLabel(form.kind);
     setSaving(true);
     setError(null);
@@ -118,7 +202,7 @@ function ProviderFormDialog({
         kind: form.kind,
         name,
         baseUrl: form.baseUrl.trim() || null,
-        model: form.model.trim() || null,
+        model: usesModels ? form.model.trim() || null : null,
         enabled: form.enabled,
         isDefault: form.isDefault,
         isFallback: form.isFallback,
@@ -128,12 +212,12 @@ function ProviderFormDialog({
         },
       };
       const saved = await api.saveProvider(input);
-      if (secret.trim()) {
+      if (usesApiKey && secret.trim()) {
         await api.setProviderSecret(saved.id, secret.trim());
       }
       upsertProvider({
         ...saved,
-        hasSecret: saved.hasSecret || Boolean(secret.trim()),
+        hasSecret: saved.hasSecret || (usesApiKey && Boolean(secret.trim())),
       });
       pushToast(provider ? "翻译服务已更新" : "翻译服务已添加", "success");
       onOpenChange(false);
@@ -148,13 +232,13 @@ function ProviderFormDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content fixed left-1/2 top-1/2 z-[88] max-h-[86vh] w-[min(520px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[13px] border border-[var(--border)] bg-[var(--bg-elevated)] p-0 shadow-[var(--shadow-dialog)]">
+        <Dialog.Content className="dialog-content fixed left-1/2 top-1/2 z-[88] max-h-[86vh] w-[min(560px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[13px] border border-[var(--border)] bg-[var(--bg-elevated)] p-0 shadow-[var(--shadow-dialog)]">
           <div className="flex items-start gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
             <div className="min-w-0 flex-1">
-              <Dialog.Title className="text-[14px] font-semibold text-[var(--text-primary)]">
+              <Dialog.Title className="text-[15px] font-semibold text-[var(--text-primary)]">
                 {provider ? "编辑翻译服务" : "添加翻译服务"}
               </Dialog.Title>
-              <Dialog.Description className="mt-0.5 text-[10.5px] leading-4 text-[var(--text-tertiary)]">
+              <Dialog.Description className="mt-1 text-[12px] leading-5 text-[var(--text-tertiary)]">
                 API Key 会保存到系统凭据存储，不会写入偏好设置或日志。
               </Dialog.Description>
             </div>
@@ -165,10 +249,10 @@ function ProviderFormDialog({
             </Dialog.Close>
           </div>
 
-          <div className="space-y-3.5 px-5 py-4">
+          <div className="space-y-4 px-5 py-4">
             <div className="grid grid-cols-2 gap-3">
               <label className="block">
-                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
+                <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
                   名称
                 </span>
                 <input
@@ -180,7 +264,7 @@ function ProviderFormDialog({
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
+                <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
                   服务类型
                 </span>
                 <select
@@ -197,51 +281,134 @@ function ProviderFormDialog({
               </label>
             </div>
 
+            <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-hover)] px-3 py-2 text-[12px] leading-5 text-[var(--text-tertiary)]">
+              {providerKindDescription(form.kind)}
+            </p>
+
             <label className="block">
-              <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
-                API 地址
+              <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                {providerBaseUrlLabel(form.kind)}
+                {providerRequiresBaseUrl(form.kind) ? (
+                  <span className="text-[var(--red)]"> *</span>
+                ) : (
+                  <span className="text-[var(--text-quaternary)]"> · 可选</span>
+                )}
               </span>
               <input
-                className="field font-mono text-[11px]"
+                className="field h-9 font-mono text-[13px]"
                 value={form.baseUrl}
                 onChange={(event) => update("baseUrl", event.target.value)}
-                placeholder="https://api.example.com/v1"
+                placeholder={providerBaseUrlPlaceholder(form.kind)}
                 spellCheck={false}
               />
             </label>
 
-            <div className="grid grid-cols-2 gap-3">
+            {usesModels ? (
+              <div className="space-y-2">
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    模型
+                    {form.kind === "open_ai_compatible" ? (
+                      <span className="text-[var(--red)]"> *</span>
+                    ) : (
+                      <span className="text-[var(--text-quaternary)]"> · 可选</span>
+                    )}
+                  </span>
+                  <div className="flex gap-2">
+                    <input
+                      className="field h-9 min-w-0 flex-1 font-mono text-[13px]"
+                      value={form.model}
+                      onChange={(event) => update("model", event.target.value)}
+                      placeholder={providerModelPlaceholder(form.kind)}
+                      spellCheck={false}
+                    />
+                    <button
+                      type="button"
+                      className="ui-text-button h-9 shrink-0 px-3 text-[11px]"
+                      disabled={!canFetchModels || loadingModels}
+                      onClick={() => void fetchModels()}
+                    >
+                      {loadingModels ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      {loadingModels ? "获取中…" : "获取模型"}
+                    </button>
+                  </div>
+                </label>
+                {models.length > 0 ? (
+                  <select
+                    className="field h-9 text-[13px]"
+                    value={models.includes(form.model) ? form.model : ""}
+                    onChange={(event) => update("model", event.target.value)}
+                    aria-label="选择获取到的模型"
+                  >
+                    <option value="">选择已获取的模型…</option>
+                    {models.map((model) => (
+                      <option key={model} value={model}>
+                        {model}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+                {modelsError ? (
+                  <p className="break-words text-[12px] leading-5 text-[var(--red)]">
+                    {modelsError}
+                  </p>
+                ) : (
+                  <p className="text-[12px] leading-5 text-[var(--text-tertiary)]">
+                    {requiresApiKey && !hasUsableSecret
+                      ? "填写 API Key 后可获取模型；也可以手动输入。"
+                      : "支持 OpenAI /models 或 Ollama /api/tags；获取失败时仍可手动输入。"}
+                  </p>
+                )}
+              </div>
+            ) : null}
+
+            {usesApiKey ? (
               <label className="block">
-                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
-                  模型
+                <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                  API Key
+                  {requiresApiKey ? (
+                    <span className="text-[var(--red)]"> *</span>
+                  ) : (
+                    <span className="text-[var(--text-quaternary)]"> · 可选</span>
+                  )}
+                  {hasStoredSecret ? (
+                    <span className="text-[var(--green)]"> · 已保存</span>
+                  ) : null}
                 </span>
                 <input
-                  className="field font-mono text-[11px]"
-                  value={form.model}
-                  onChange={(event) => update("model", event.target.value)}
-                  placeholder="gpt-5-mini"
-                  spellCheck={false}
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-[10px] font-medium text-[var(--text-secondary)]">
-                  API Key {provider?.hasSecret ? "· 已保存" : ""}
-                </span>
-                <input
-                  className="field font-mono text-[11px]"
+                  className="field h-9 font-mono text-[13px]"
                   type="password"
                   value={secret}
                   onChange={(event) => setSecret(event.target.value)}
-                  placeholder={provider?.hasSecret ? "留空则保留现有 Key" : "sk-…"}
+                  placeholder={
+                    hasStoredSecret
+                      ? "留空则保留现有 Key"
+                      : requiresApiKey
+                        ? "必填"
+                        : "可选"
+                  }
                   autoComplete="off"
                   spellCheck={false}
                 />
+                <p className="mt-1 text-[12px] leading-5 text-[var(--text-tertiary)]">
+                  {requiresApiKey
+                    ? "必填，保存在 macOS Keychain。"
+                    : "可选；公共实例或私有部署要求时填写。"}
+                </p>
               </label>
-            </div>
+            ) : (
+              <p className="text-[12px] leading-5 text-[var(--text-tertiary)]">
+                Ollama 本地服务不需要 API Key。
+              </p>
+            )}
 
             <div className="rounded-lg border border-[var(--border-subtle)]">
               <div className="flex items-center justify-between px-3 py-2">
-                <span className="text-[11.5px] text-[var(--text-primary)]">启用服务</span>
+                <span className="text-[13px] text-[var(--text-primary)]">启用服务</span>
                 <Switch
                   checked={form.enabled}
                   onCheckedChange={(value) => update("enabled", value)}
@@ -249,7 +416,7 @@ function ProviderFormDialog({
                 />
               </div>
               <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
-                <span className="text-[11.5px] text-[var(--text-primary)]">设为默认服务</span>
+                <span className="text-[13px] text-[var(--text-primary)]">设为默认服务</span>
                 <Switch
                   checked={form.isDefault}
                   onCheckedChange={(value) => update("isDefault", value)}
@@ -257,7 +424,7 @@ function ProviderFormDialog({
                 />
               </div>
               <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
-                <span className="text-[11.5px] text-[var(--text-primary)]">失败时作为备用</span>
+                <span className="text-[13px] text-[var(--text-primary)]">失败时作为备用</span>
                 <Switch
                   checked={form.isFallback}
                   onCheckedChange={(value) => update("isFallback", value)}
@@ -268,7 +435,7 @@ function ProviderFormDialog({
 
             {needsInsecureHttpOptIn(form.kind, form.baseUrl) ? (
               <div className="flex items-start justify-between gap-3 rounded-lg border border-[var(--red)]/20 px-3 py-2">
-                <span className="text-[10.5px] leading-4 text-[var(--text-secondary)]">
+                <span className="text-[12px] leading-5 text-[var(--text-secondary)]">
                   这是远程的 HTTP 地址：API Key 和消息内容会以明文传输。仅在你信任这段网络时开启。
                 </span>
                 <Switch
@@ -280,7 +447,7 @@ function ProviderFormDialog({
             ) : null}
 
             {error ? (
-              <div className="flex items-start gap-2 rounded-md border border-[var(--red)]/20 bg-[var(--bg-message-mention)] px-3 py-2 text-[10.5px] leading-4 text-[var(--red)]">
+              <div className="flex items-start gap-2 rounded-md border border-[var(--red)]/20 bg-[var(--bg-message-mention)] px-3 py-2 text-[12px] leading-5 text-[var(--red)]">
                 <CircleAlert className="mt-0.5 h-3 w-3 shrink-0" />
                 <span className="break-words">{error}</span>
               </div>
@@ -383,7 +550,7 @@ export function ProviderSettings() {
       <div className="mb-5 flex items-start justify-between gap-6">
         <SettingsPageHeader
           title="AI 服务商"
-          description="配置翻译服务、默认服务与失败备用服务。自动切换备用服务可能产生额外费用，请确认服务商计费方式。"
+          description="配置翻译服务、默认服务与失败备用服务。OpenAI、OpenAI Compatible 与 Ollama 可自动获取模型列表。"
         />
         <button
           type="button"

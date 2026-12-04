@@ -11,8 +11,8 @@ use crate::error::{AppError, AppResult};
 use crate::events::{AppEvent, EventBus};
 use crate::models::{
     Conversation, DraftTranslationRequest, Message, MessageKind, ProviderConfig, ProviderHealth,
-    ProviderHealthStatus, TranslateMessageRequest, TranslationResult, TranslationStatus,
-    TranslationView, now_ms,
+    ProviderHealthStatus, ProviderKind, ProviderModelsRequest, TranslateMessageRequest,
+    TranslationResult, TranslationStatus, TranslationView, now_ms,
 };
 use crate::security::SecretStore;
 use crate::storage::SharedStorage;
@@ -23,6 +23,9 @@ use crate::translation::provider::{
     ContextMessage, LanguageTag, TranslateError, TranslateRequest, TranslateResponse,
     TranslationProvider,
 };
+use crate::translation::providers::common;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashMap;
@@ -443,6 +446,93 @@ impl TranslationService {
         });
         Ok(health)
     }
+
+    pub async fn list_models(&self, request: ProviderModelsRequest) -> AppResult<Vec<String>> {
+        let existing = match request
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => self.inner.storage.get_provider(id).await?,
+            None => None,
+        };
+        let config = if request
+            .config
+            .as_object()
+            .is_some_and(|object| !object.is_empty())
+        {
+            request.config
+        } else {
+            existing
+                .as_ref()
+                .map(|provider| provider.config.clone())
+                .unwrap_or(Value::Null)
+        };
+        let base_url = request
+            .base_url
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .and_then(|provider| provider.base_url.clone())
+            });
+        let secret = match request
+            .secret
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        {
+            Some(secret) => Some(secret),
+            None => match existing.as_ref() {
+                Some(provider) => self.load_provider_secret(&provider.id).await?,
+                None => None,
+            },
+        };
+        let allow_insecure = common::allows_insecure_http(&config);
+
+        match request.kind {
+            ProviderKind::OpenAi => {
+                let secret = secret.ok_or_else(|| {
+                    AppError::new(
+                        "translation_auth",
+                        "OpenAI API key is required to fetch models",
+                    )
+                })?;
+                let base = base_url.unwrap_or_else(|| "https://api.openai.com".to_string());
+                let base = common::validate_base_url(&base, false).map_err(AppError::from)?;
+                let headers = model_headers(Some(&secret), &config)?;
+                fetch_model_ids(&self.inner.http, &common::openai_models_url(&base), headers).await
+            }
+            ProviderKind::OpenAiCompatible => {
+                let base = base_url.ok_or_else(|| {
+                    AppError::invalid("OpenAI Compatible requires an API base URL")
+                })?;
+                let base =
+                    common::validate_base_url(&base, allow_insecure).map_err(AppError::from)?;
+                let headers = model_headers(secret.as_deref(), &config)?;
+                fetch_model_ids(&self.inner.http, &common::openai_models_url(&base), headers).await
+            }
+            ProviderKind::Ollama => {
+                let base = base_url.unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+                let base =
+                    common::validate_base_url(&base, allow_insecure).map_err(AppError::from)?;
+                let headers = model_headers(None, &config)?;
+                fetch_model_ids(&self.inner.http, &common::ollama_tags_url(&base), headers).await
+            }
+            _ => Err(AppError::invalid(
+                "this translation provider does not expose a model list",
+            )),
+        }
+    }
+
+    async fn load_provider_secret(&self, provider_id: &str) -> AppResult<Option<String>> {
+        let Some(secret_ref) = self.inner.storage.provider_secret_ref(provider_id).await? else {
+            return Ok(None);
+        };
+        let key = resolve_secret_ref(&secret_ref);
+        self.inner.credentials.get(&key).await
+    }
 }
 
 pub type SharedTranslation = Arc<TranslationService>;
@@ -799,6 +889,105 @@ fn resolve_secret_ref(reference: &str) -> String {
         .strip_prefix("com.nexusirc.app/")
         .unwrap_or(reference)
         .to_string()
+}
+
+fn model_headers(secret: Option<&str>, config: &Value) -> AppResult<HeaderMap> {
+    let mut headers = HeaderMap::new();
+    if let Some(secret) = secret.filter(|value| !value.trim().is_empty()) {
+        let value =
+            common::sensitive_header(&format!("Bearer {secret}")).map_err(AppError::from)?;
+        headers.insert(AUTHORIZATION, value);
+    }
+    if let Some(organization) = config.get("organization").and_then(Value::as_str) {
+        let value = HeaderValue::from_str(organization).map_err(|_| {
+            AppError::invalid("provider organization contains invalid header characters")
+        })?;
+        headers.insert("OpenAI-Organization", value);
+    }
+    if let Some(extra) = config.get("headers") {
+        let object = extra
+            .as_object()
+            .ok_or_else(|| AppError::invalid("provider headers must be an object"))?;
+        for (name, value) in object {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| AppError::invalid(format!("invalid provider header name: {name}")))?;
+            let value = value.as_str().ok_or_else(|| {
+                AppError::invalid(format!("provider header {name} must be a string"))
+            })?;
+            let mut value = HeaderValue::from_str(value).map_err(|_| {
+                AppError::invalid(format!("provider header {name} has an invalid value"))
+            })?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+    }
+    Ok(headers)
+}
+
+async fn fetch_model_ids(
+    http: &reqwest::Client,
+    url: &str,
+    headers: HeaderMap,
+) -> AppResult<Vec<String>> {
+    let response = http
+        .get(url)
+        .headers(headers)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(common::map_transport_error)
+        .map_err(AppError::from)?;
+    let status = response.status();
+    let retry_after = common::retry_after_ms(response.headers());
+    let body = response
+        .text()
+        .await
+        .map_err(common::map_transport_error)
+        .map_err(AppError::from)?;
+    if !status.is_success() {
+        return Err(AppError::from(common::status_error(
+            status,
+            &body,
+            retry_after,
+        )));
+    }
+    parse_model_ids(&body).map_err(AppError::from)
+}
+
+fn parse_model_ids(body: &str) -> Result<Vec<String>, TranslateError> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|error| TranslateError::Parse(error.to_string()))?;
+    let items = value
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| value.get("models").and_then(Value::as_array))
+        .or_else(|| value.as_array());
+    let mut models = Vec::new();
+    if let Some(items) = items {
+        for item in items {
+            let name = match item {
+                Value::String(name) => Some(name.as_str()),
+                Value::Object(object) => ["id", "name", "model"]
+                    .into_iter()
+                    .find_map(|key| object.get(key).and_then(Value::as_str)),
+                _ => None,
+            };
+            if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+                models.push(name.to_string());
+            }
+            if models.len() >= 500 {
+                break;
+            }
+        }
+    }
+    models.sort_by_key(|model| model.to_ascii_lowercase());
+    models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    if models.is_empty() {
+        return Err(TranslateError::Parse(
+            "provider returned no models".to_string(),
+        ));
+    }
+    Ok(models)
 }
 
 async fn load_context(

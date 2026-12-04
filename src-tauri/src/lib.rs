@@ -65,6 +65,7 @@ pub fn run() {
             commands::list_members,
             commands::list_providers,
             commands::list_provider_health,
+            commands::list_provider_models,
             commands::save_provider,
             commands::delete_provider,
             commands::set_provider_secret,

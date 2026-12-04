@@ -4,8 +4,8 @@ use super::*;
 use crate::events::EventBus;
 use crate::models::{
     Conversation, ConversationKind, DisplayMode, Message, MessageKind, ProviderConfig,
-    ProviderHealthStatus, ProviderKind, ServerConfig, TranslateMessageRequest, TranslationStatus,
-    now_ms,
+    ProviderHealthStatus, ProviderKind, ProviderModelsRequest, ServerConfig,
+    TranslateMessageRequest, TranslationStatus, now_ms,
 };
 use crate::security::{MemorySecretStore, SecretStore};
 use crate::storage::Storage;
@@ -972,4 +972,153 @@ async fn loaded_providers_are_cached_until_invalidated() {
         .await
         .expect("reload after invalidation");
     assert_eq!(gets(), 3);
+}
+
+async fn empty_translation_service() -> (TempDir, TranslationService) {
+    install_crypto_provider();
+    let directory = tempfile::tempdir().expect("temp dir");
+    let storage = Arc::new(
+        Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage"),
+    );
+    let credentials: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    let service = TranslationService::new(
+        storage,
+        credentials,
+        reqwest::Client::new(),
+        EventBus::new(8),
+    );
+    (directory, service)
+}
+
+#[test]
+fn parses_openai_and_ollama_model_lists() {
+    assert_eq!(
+        parse_model_ids(r#"{"data":[{"id":"gpt-b"},{"id":"gpt-a"},{"id":"gpt-a"}]}"#)
+            .expect("openai models"),
+        vec!["gpt-a", "gpt-b"]
+    );
+    assert_eq!(
+        parse_model_ids(
+            r#"{"models":[{"name":"llama3.1:latest"},{"model":"qwen2.5"},{"name":""}]}"#
+        )
+        .expect("ollama models"),
+        vec!["llama3.1:latest", "qwen2.5"]
+    );
+    assert!(parse_model_ids(r#"{"data":[]}"#).is_err());
+}
+
+#[tokio::test]
+async fn lists_openai_compatible_models_with_current_secret() {
+    let server = start_server(vec![TestResponse::json(json!({
+        "data": [{"id": "gpt-b"}, {"id": "gpt-a"}]
+    }))])
+    .await;
+    let (_directory, service) = empty_translation_service().await;
+    let models = service
+        .list_models(ProviderModelsRequest {
+            id: None,
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: Some(server.base_url.clone()),
+            secret: Some("test-key".to_string()),
+            config: json!({}),
+        })
+        .await
+        .expect("list models");
+    assert_eq!(models, vec!["gpt-a", "gpt-b"]);
+
+    let requests = server
+        .requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(requests[0].path_only(), "/v1/models");
+    assert_eq!(requests[0].header("authorization"), Some("Bearer test-key"));
+}
+
+#[tokio::test]
+async fn lists_ollama_models_from_tags_endpoint() {
+    let server = start_server(vec![TestResponse::json(json!({
+        "models": [{"name": "llama3.1:latest"}, {"model": "qwen2.5"}]
+    }))])
+    .await;
+    let (_directory, service) = empty_translation_service().await;
+    let models = service
+        .list_models(ProviderModelsRequest {
+            id: None,
+            kind: ProviderKind::Ollama,
+            base_url: Some(server.base_url.clone()),
+            secret: None,
+            config: json!({}),
+        })
+        .await
+        .expect("list models");
+    assert_eq!(models, vec!["llama3.1:latest", "qwen2.5"]);
+
+    let requests = server
+        .requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(requests[0].path_only(), "/api/tags");
+}
+
+#[tokio::test]
+async fn model_discovery_reuses_saved_provider_secret() {
+    let server = start_server(vec![TestResponse::json(json!({
+        "data": [{"id": "gpt-saved"}]
+    }))])
+    .await;
+    let directory = tempfile::tempdir().expect("temp dir");
+    let storage = Arc::new(
+        Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage"),
+    );
+    let provider = provider_config(
+        ProviderKind::OpenAiCompatible,
+        &server.base_url,
+        Some("model-a"),
+        true,
+        json!({}),
+    );
+    storage
+        .save_provider(&provider)
+        .await
+        .expect("save provider");
+    let key = format!("provider/{}/api_key", provider.id);
+    storage
+        .set_provider_secret_ref(&provider.id, Some(&key))
+        .await
+        .expect("secret ref");
+    let credentials = Arc::new(MemorySecretStore::new());
+    credentials
+        .set(&key, "stored-key")
+        .await
+        .expect("set secret");
+    let service = TranslationService::new(
+        storage,
+        credentials as Arc<dyn SecretStore>,
+        reqwest::Client::new(),
+        EventBus::new(8),
+    );
+
+    let models = service
+        .list_models(ProviderModelsRequest {
+            id: Some(provider.id),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: None,
+            secret: None,
+            config: json!({}),
+        })
+        .await
+        .expect("list models");
+    assert_eq!(models, vec!["gpt-saved"]);
+    let requests = server
+        .requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some("Bearer stored-key")
+    );
 }

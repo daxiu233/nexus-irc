@@ -22,6 +22,80 @@ export function providerInitial(name: string): string {
   return compact.slice(0, 2).toLocaleUpperCase();
 }
 
+export function providerUsesModels(kind: ProviderKind): boolean {
+  return kind === "open_ai" || kind === "open_ai_compatible" || kind === "ollama";
+}
+
+export function providerUsesApiKey(kind: ProviderKind): boolean {
+  return kind !== "ollama";
+}
+
+export function providerRequiresApiKey(kind: ProviderKind): boolean {
+  return kind === "deep_l" || kind === "google_cloud" || kind === "open_ai";
+}
+
+export function providerRequiresBaseUrl(kind: ProviderKind): boolean {
+  return kind === "open_ai_compatible";
+}
+
+export function providerBaseUrlLabel(kind: ProviderKind): string {
+  switch (kind) {
+    case "open_ai_compatible":
+      return "API 地址";
+    case "ollama":
+      return "Ollama 地址";
+    case "libre_translate":
+      return "LibreTranslate 地址";
+    default:
+      return "API 地址";
+  }
+}
+
+export function providerBaseUrlPlaceholder(kind: ProviderKind): string {
+  switch (kind) {
+    case "deep_l":
+      return "https://api-free.deepl.com";
+    case "google_cloud":
+      return "https://translation.googleapis.com";
+    case "open_ai":
+      return "https://api.openai.com";
+    case "open_ai_compatible":
+      return "https://api.example.com/v1";
+    case "ollama":
+      return "http://127.0.0.1:11434";
+    case "libre_translate":
+      return "http://127.0.0.1:5000";
+  }
+}
+
+export function providerModelPlaceholder(kind: ProviderKind): string {
+  switch (kind) {
+    case "open_ai":
+      return "gpt-4o-mini（留空使用默认）";
+    case "ollama":
+      return "llama3.1（留空使用默认）";
+    default:
+      return "例如 qwen2.5-72b-instruct";
+  }
+}
+
+export function providerKindDescription(kind: ProviderKind): string {
+  switch (kind) {
+    case "deep_l":
+      return "DeepL API Free 需要免费账号 Key；Pro 版可改用 api.deepl.com。翻译模型由 DeepL 固定提供。";
+    case "google_cloud":
+      return "Google Cloud Translation 需要启用 Cloud Translation API 的 Key；不需要选择模型。";
+    case "open_ai":
+      return "OpenAI 官方 API，需要 API Key；默认使用 gpt-4o-mini。";
+    case "open_ai_compatible":
+      return "任意兼容 /v1/chat/completions 的服务。模型名必填；支持 /models 的服务可自动获取。";
+    case "ollama":
+      return "本地 Ollama，无需 API Key；默认地址 http://127.0.0.1:11434。";
+    case "libre_translate":
+      return "可自建，无需 Key；公共实例可能要求 Key。无需选择模型。";
+  }
+}
+
 export function languageLabel(code: string | null | undefined): string {
   switch (code) {
     case "zh-CN":

@@ -205,6 +205,14 @@ export interface ProviderConfig {
   capabilities: ProviderCapabilities;
 }
 
+export interface ProviderModelsRequest {
+  id: string | null;
+  kind: ProviderKind;
+  baseUrl: string | null;
+  secret: string | null;
+  config: Record<string, unknown>;
+}
+
 export interface ProviderHealth {
   providerId: string;
   status: ProviderHealthStatus;
