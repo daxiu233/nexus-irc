@@ -37,8 +37,8 @@ export function MessageList({
   const restoreAnchor = useRef<{ key: string | number | bigint; delta: number } | null>(null);
   const previousConversation = useRef(conversation.id);
   const [showJump, setShowJump] = useState(false);
-  const [atBottom, setAtBottom] = useState(true);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [showUnreadJump, setShowUnreadJump] = useState(false);
+  const scrollFrame = useRef<number | null>(null);
 
   const hasMore = useChatStore(
     (state) => state.hasMoreByConversation[conversation.id] ?? false,
@@ -105,14 +105,15 @@ export function MessageList({
       behavior: smooth ? "smooth" : "auto",
     });
     stickToBottom.current = true;
-    setAtBottom(true);
     setShowJump(false);
+    setShowUnreadJump(false);
   }, []);
 
   const scrollToUnread = useCallback(() => {
     if (unreadIndex < 0) return;
     virtualizer.scrollToIndex(unreadIndex, { align: "start" });
     stickToBottom.current = false;
+    setShowUnreadJump(false);
     clearUnreadAnchor(conversation.id);
   }, [clearUnreadAnchor, conversation.id, unreadIndex, virtualizer]);
 
@@ -191,26 +192,47 @@ export function MessageList({
     return () => window.cancelAnimationFrame(frame);
   }, [items.length, searchQuery]);
 
-  const handleScroll = () => {
+  // Only booleans go into state, and at most once per frame: storing the raw
+  // scrollTop re-rendered the whole list on every scroll event.
+  const updateScrollState = useCallback(() => {
     const element = parentRef.current;
     if (!element) return;
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    stickToBottom.current = distance < 90;
+    const bottom = distance < 90;
+    stickToBottom.current = bottom;
     setShowJump(distance > 220);
-    setAtBottom(distance < 90);
-    setScrollTop(element.scrollTop);
+    const unreadOffset =
+      unreadIndex >= 0
+        ? (virtualizer.getOffsetForIndex(unreadIndex, "start")?.[0] ?? null)
+        : null;
+    setShowUnreadJump(
+      !bottom && unreadOffset !== null && unreadOffset < element.scrollTop - 1,
+    );
     // Auto-load older history when the user scrolls near the top.
     if (element.scrollTop < 120 && hasMore && !loadingOlder && !searchQuery.trim()) {
       void loadOlder();
     }
+  }, [hasMore, loadOlder, loadingOlder, searchQuery, unreadIndex, virtualizer]);
+
+  const handleScroll = () => {
+    if (scrollFrame.current !== null) return;
+    scrollFrame.current = window.requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      updateScrollState();
+    });
   };
 
-  const unreadOffset =
-    unreadIndex >= 0
-      ? (virtualizer.getOffsetForIndex(unreadIndex, "start")?.[0] ?? null)
-      : null;
-  const showUnreadJump =
-    !atBottom && unreadOffset !== null && unreadOffset < scrollTop - 1;
+  useEffect(
+    () => () => {
+      if (scrollFrame.current !== null) window.cancelAnimationFrame(scrollFrame.current);
+    },
+    [],
+  );
+
+  // The unread target can change without a scroll (anchor cleared, list grew).
+  useEffect(() => {
+    if (unreadIndex < 0) setShowUnreadJump(false);
+  }, [unreadIndex]);
 
   return (
     <div className="relative min-h-0 flex-1">
