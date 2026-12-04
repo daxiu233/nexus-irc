@@ -107,6 +107,10 @@ pub fn decode_html_entities(value: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Validates a provider base URL. HTTPS is always accepted. Plain HTTP would
+/// send the API key (and every translated message) in clear text, so it is
+/// only accepted for hosts on this machine or a private network, or when the
+/// user explicitly opted in with `allow_insecure`.
 pub fn validate_base_url(value: &str, allow_insecure: bool) -> Result<String, TranslateError> {
     let trimmed = value.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -118,11 +122,10 @@ pub fn validate_base_url(value: &str, allow_insecure: bool) -> Result<String, Tr
         .map_err(|error| TranslateError::InvalidRequest(format!("invalid base URL: {error}")))?;
     match parsed.scheme() {
         "https" => Ok(trimmed.to_string()),
-        "http" if allow_insecure || is_loopback(parsed.host_str().unwrap_or_default()) => {
-            Ok(trimmed.to_string())
-        }
+        "http" if allow_insecure || is_local_host(&parsed) => Ok(trimmed.to_string()),
         "http" => Err(TranslateError::InvalidRequest(
-            "HTTP is only allowed for local or explicitly configured self-hosted providers"
+            "plain HTTP is only allowed for local or private-network hosts; use HTTPS or \
+             explicitly allow insecure HTTP for this provider"
                 .to_string(),
         )),
         other => Err(TranslateError::InvalidRequest(format!(
@@ -131,8 +134,39 @@ pub fn validate_base_url(value: &str, allow_insecure: bool) -> Result<String, Tr
     }
 }
 
-fn is_loopback(host: &str) -> bool {
-    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
+/// The user's explicit opt-in (`config.allowInsecureHttp`) to plain HTTP for
+/// a remote self-hosted provider.
+pub fn allows_insecure_http(config: &Value) -> bool {
+    config
+        .get("allowInsecureHttp")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Loopback, private (RFC 1918 / unique-local), link-local and `.local` /
+/// `.localhost` hosts never leave the user's machine or LAN.
+fn is_local_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            domain == "localhost" || domain.ends_with(".localhost") || domain.ends_with(".local")
+        }
+        None => false,
+    }
+}
+
+/// Builds a header value for a credential and marks it sensitive so it is
+/// never printed by reqwest/hyper debug output.
+pub fn sensitive_header(value: &str) -> Result<reqwest::header::HeaderValue, TranslateError> {
+    let mut header =
+        reqwest::header::HeaderValue::from_str(value).map_err(|_| TranslateError::Auth)?;
+    header.set_sensitive(true);
+    Ok(header)
 }
 
 pub fn deepl_translate_url(base: &str) -> String {
@@ -236,4 +270,61 @@ pub fn libretranslate_detect_url(base: &str) -> String {
         .strip_suffix("/translate")
         .map(|prefix| format!("{prefix}/detect"))
         .unwrap_or_else(|| format!("{translate}/detect"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_is_always_allowed() {
+        assert!(validate_base_url("https://api.example.com/v1/", false).is_ok());
+    }
+
+    #[test]
+    fn plain_http_is_limited_to_local_hosts_unless_opted_in() {
+        for local in [
+            "http://localhost:11434",
+            "http://127.0.0.1:5000",
+            "http://[::1]:8080",
+            "http://192.168.1.20:11434",
+            "http://10.0.0.5",
+            "http://172.16.3.4",
+            "http://169.254.1.1",
+            "http://[fd00::1]",
+            "http://nas.local:5000",
+        ] {
+            assert!(validate_base_url(local, false).is_ok(), "{local}");
+        }
+        for remote in [
+            "http://api.example.com/v1",
+            "http://8.8.8.8",
+            "http://172.32.0.1",
+            "http://localhost.example.com",
+        ] {
+            assert!(validate_base_url(remote, false).is_err(), "{remote}");
+            assert!(validate_base_url(remote, true).is_ok(), "{remote}");
+        }
+        assert!(validate_base_url("ftp://example.com", true).is_err());
+    }
+
+    #[test]
+    fn insecure_opt_in_is_read_from_provider_config() {
+        assert!(!allows_insecure_http(&serde_json::json!({})));
+        assert!(!allows_insecure_http(
+            &serde_json::json!({ "allowInsecureHttp": "yes" })
+        ));
+        assert!(allows_insecure_http(
+            &serde_json::json!({ "allowInsecureHttp": true })
+        ));
+    }
+
+    #[test]
+    fn credential_headers_are_sensitive() {
+        assert!(
+            sensitive_header("Bearer abc")
+                .expect("header")
+                .is_sensitive()
+        );
+    }
 }
