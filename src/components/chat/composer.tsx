@@ -280,9 +280,12 @@ export function Composer({ conversation }: ComposerProps) {
     [commandMatches],
   );
 
-  const completeToken = useCallback(() => {
+  /** Completes the nick/channel before the caret; false when nothing to complete. */
+  const completeToken = useCallback((): boolean => {
     const element = textareaRef.current;
-    if (!element) return;
+    if (!element) return false;
+    // Only complete a collapsed caret sitting right after a word.
+    if ((element.selectionEnd ?? 0) !== (element.selectionStart ?? 0)) return false;
     const position = element.selectionStart ?? text.length;
     const before = text.slice(0, position);
     const channelToken = /(^|\s)(#[\w[\]\\`^{}|.-]*)$/.exec(before);
@@ -291,10 +294,11 @@ export function Composer({ conversation }: ComposerProps) {
       ? completeChannel(text, position, channelCandidates)
       : completeNickname(text, position, members);
 
-    if (!result.completed) return;
+    if (!result.completed) return false;
     setText(result.text);
     pendingCaretRef.current = result.caret;
     setCaret(result.caret);
+    return true;
   }, [channelCandidates, members, text]);
 
   const recallHistory = useCallback(
@@ -341,13 +345,23 @@ export function Composer({ conversation }: ComposerProps) {
       }
     }
 
-    if (event.key === "Tab") {
-      event.preventDefault();
+    // Tab completes a slash command or a nick/channel only when there is
+    // something to complete; otherwise (and always for Shift+Tab or with
+    // modifiers) it moves focus like any other field, so keyboard users can
+    // leave the composer.
+    if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey
+    ) {
       if (showCommands) {
+        event.preventDefault();
         applyCommand(commandIndex);
-      } else {
-        completeToken();
+        return;
       }
+      if (completeToken()) event.preventDefault();
       return;
     }
 

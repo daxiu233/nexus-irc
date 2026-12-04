@@ -156,3 +156,55 @@ describe("Composer translation preview", () => {
     }
   });
 });
+
+describe("Composer Tab handling", () => {
+  beforeEach(() => {
+    useChatStore.setState({
+      membersByConversation: {
+        c1: [{ nick: "alice", prefix: "", account: null, away: false } as never],
+      },
+    });
+  });
+
+  function tab(input: HTMLTextAreaElement, init: Record<string, unknown> = {}) {
+    const event = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    input.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+
+  it("lets Tab move focus out when there is nothing to complete", () => {
+    render(<Composer conversation={conversation} />);
+    const input = textbox();
+    input.focus();
+    expect(tab(input)).toBe(false);
+    fireEvent.change(input, { target: { value: "hello " } });
+    expect(tab(input)).toBe(false);
+  });
+
+  it("never intercepts Shift+Tab", () => {
+    render(<Composer conversation={conversation} />);
+    const input = textbox();
+    fireEvent.change(input, { target: { value: "ali" } });
+    input.setSelectionRange(3, 3);
+    expect(tab(input, { shiftKey: true })).toBe(false);
+    expect(input.value).toBe("ali");
+  });
+
+  it("completes a nickname and keeps focus when a match exists", () => {
+    render(<Composer conversation={conversation} />);
+    const input = textbox();
+    fireEvent.change(input, { target: { value: "ali" } });
+    input.setSelectionRange(3, 3);
+    let prevented = false;
+    act(() => {
+      prevented = tab(input);
+    });
+    expect(prevented).toBe(true);
+    expect(input.value).toBe("alice");
+  });
+});
