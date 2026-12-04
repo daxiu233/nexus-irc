@@ -268,6 +268,13 @@ export function Onboarding() {
       aria-modal="true"
       aria-label="首次启动引导"
     >
+      {/* The overlay covers the title bar; keep the window draggable. */}
+      <div
+        className="absolute inset-x-0 top-0 z-10"
+        style={{ height: "var(--titlebar-height)" }}
+        data-tauri-drag-region
+        aria-hidden="true"
+      />
       <aside className="relative hidden w-[42%] min-w-[360px] max-w-[520px] flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-10 py-9 lg:flex">
         <div className="flex items-center gap-2.5">
           <span className="grid h-9 w-9 place-items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--accent)] shadow-sm">
