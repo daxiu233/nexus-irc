@@ -205,7 +205,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   onboardingCompleted: storedLayout.onboardingCompleted ?? false,
   defaultDisplayMode: storedLayout.defaultDisplayMode ?? "bilingual",
   defaultTargetLang: storedLayout.defaultTargetLang ?? "zh-CN",
-  defaultTranslationEnabled: storedLayout.defaultTranslationEnabled ?? true,
+  defaultTranslationEnabled: storedLayout.defaultTranslationEnabled ?? false,
   shortcuts: readShortcuts(),
   shortcutRecording: false,
   settingsOpen: false,
@@ -317,6 +317,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setAllowCloudTranslation: (allowCloudTranslation) => {
     set({ allowCloudTranslation });
     persistLayout({ allowCloudTranslation });
+    syncPreference("allowCloudTranslation", allowCloudTranslation);
   },
 
   setDiagnosticLogs: (diagnosticLogs) => {
@@ -399,6 +400,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       showSystemMessages: preferences.showSystemMessages,
       sendOnEnter: preferences.sendOnEnter,
       notificationsEnabled: preferences.notificationsEnabled,
+      allowCloudTranslation: preferences.allowCloudTranslation ?? true,
       onboardingCompleted: preferences.onboardingCompleted,
       defaultDisplayMode: preferences.defaultDisplayMode,
       onboardingOpen: preferences.onboardingCompleted ? false : true,

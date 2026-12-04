@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { LOCAL_DM_PREFIX, useChatStore } from "@/stores/chat-store";
+import { useAppStore } from "@/stores/app-store";
+import {
+  LOCAL_DM_PREFIX,
+  MAX_INACTIVE_CONVERSATION_MESSAGES,
+  useChatStore,
+} from "@/stores/chat-store";
 import { useComposerStore } from "@/stores/composer-store";
 import type { Conversation, Message } from "@/types/ipc";
 
@@ -277,5 +282,47 @@ describe("chat store persisted read state and favorites", () => {
     const other = useChatStore.getState().conversations[0];
     expect(other.topic).toBe("new topic");
     expect(other.unreadCount).toBe(4);
+  });
+
+  it("caps inactive conversation messages in memory and marks hasMore", () => {
+    const seeded = Array.from(
+      { length: MAX_INACTIVE_CONVERSATION_MESSAGES },
+      (_, index) => makeMessage(`m-${index}`, "other", index + 1),
+    );
+    useChatStore.setState({
+      activeConversationId: "active",
+      conversations: [makeConversation("active", 0), makeConversation("other", 1)],
+      messagesByConversation: { other: seeded },
+      hasMoreByConversation: { other: false },
+    });
+
+    useChatStore
+      .getState()
+      .appendMessage(
+        makeMessage(
+          `m-${MAX_INACTIVE_CONVERSATION_MESSAGES}`,
+          "other",
+          MAX_INACTIVE_CONVERSATION_MESSAGES + 1,
+        ),
+      );
+
+    const state = useChatStore.getState();
+    expect(state.messagesByConversation.other).toHaveLength(
+      MAX_INACTIVE_CONVERSATION_MESSAGES,
+    );
+    expect(state.messagesByConversation.other[0].id).toBe("m-1");
+    expect(state.hasMoreByConversation.other).toBe(true);
+  });
+
+  it("defaults auto-translation off and syncs allowCloudTranslation", async () => {
+    const api = await import("@/services/api");
+    const setPreference = vi.spyOn(api, "setPreference").mockResolvedValue();
+
+    expect(useAppStore.getState().defaultTranslationEnabled).toBe(false);
+    useAppStore.getState().setAllowCloudTranslation(false);
+    expect(useAppStore.getState().allowCloudTranslation).toBe(false);
+    expect(setPreference).toHaveBeenCalledWith("allowCloudTranslation", false);
+
+    setPreference.mockRestore();
   });
 });

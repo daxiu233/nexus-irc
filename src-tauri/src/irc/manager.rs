@@ -85,11 +85,12 @@ impl IrcManager {
                 .sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if sessions.contains_key(&config.id) {
-                Some(handle)
-            } else {
-                sessions.insert(config.id, handle);
-                None
+            match sessions.entry(config.id) {
+                std::collections::hash_map::Entry::Occupied(_) => Some(handle),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(handle);
+                    None
+                }
             }
         };
         if let Some(handle) = duplicate {
@@ -1301,7 +1302,7 @@ mod tests {
 
     #[tokio::test]
     async fn member_changes_are_sent_as_deltas() {
-        let (_directory, _storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+        let (_directory, _storage, _manager, mut event_rx, _client_lines, inject, _mock_task) =
             connect_mock(1024).await;
 
         for line in [
@@ -1405,6 +1406,141 @@ mod tests {
         recv_until(&mut client_lines, "CAP REQ", Duration::from_secs(5)).await;
         recv_until(&mut client_lines, "CAP END", Duration::from_secs(5)).await;
         recv_until(&mut client_lines, "JOIN #auto", Duration::from_secs(5)).await;
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn action_messages_use_action_kind_and_dedupe_echo() {
+        let (_directory, storage, manager, mut event_rx, mut client_lines, inject, mock_task) =
+            connect_mock(256).await;
+
+        manager
+            .send_message("test-server", "#test", "\u{1}ACTION waves hello\u{1}")
+            .await
+            .expect("send action");
+        let local = wait_for_message(&mut event_rx, "waves hello", Duration::from_secs(5))
+            .await
+            .expect("local action");
+        assert_eq!(local.kind, MessageKind::Action);
+        let conversation_id = local.conversation_id.expect("conversation");
+
+        recv_until(
+            &mut client_lines,
+            "PRIVMSG #test :\u{1}ACTION waves hello\u{1}",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        inject
+            .send(
+                "@msgid=act-1 :tester!u@h PRIVMSG #test :\u{1}ACTION waves hello\u{1}".to_string(),
+            )
+            .expect("inject echo");
+        assert!(
+            wait_for_message(&mut event_rx, "waves hello", Duration::from_millis(400))
+                .await
+                .is_none(),
+            "action echo must not duplicate"
+        );
+        wait_for_server_msgid(
+            &storage,
+            &conversation_id,
+            "waves hello",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("action echo reconciled");
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn unencodable_gbk_character_is_rejected_without_dropping_connection() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let storage = Arc::new(
+            Storage::connect(&directory.path().join("nexusirc.db"))
+                .await
+                .expect("storage"),
+        );
+        let (port, mut client_lines, _inject, mock_task) = start_mock_server().await;
+        let events = EventBus::new(256);
+        let mut event_rx = events.subscribe();
+        let manager = IrcManager::new(
+            Arc::clone(&storage),
+            Arc::new(MemorySecretStore::new()),
+            events,
+        );
+        let mut config = test_config(port);
+        config.encoding = "GBK".to_string();
+        manager.connect(config).await.expect("connect");
+
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match event_rx.recv().await {
+                    Ok(AppEvent::ServerStatus { status })
+                        if status.state == ConnectionState::Connected =>
+                    {
+                        return;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => panic!("closed"),
+                }
+            }
+        })
+        .await
+        .expect("connected");
+
+        let error = manager
+            .send_message("test-server", "#test", "hello 🙂")
+            .await
+            .expect_err("emoji must fail GBK validation");
+        assert_eq!(error.code, "invalid_request");
+        assert!(
+            wait_for_message(&mut event_rx, "hello 🙂", Duration::from_millis(250))
+                .await
+                .is_none(),
+            "failed send must not publish a ghost message"
+        );
+        manager
+            .send_message("test-server", "#test", "hello gbk ok")
+            .await
+            .expect("valid GBK text still sends on the live connection");
+        recv_until(
+            &mut client_lines,
+            "PRIVMSG #test :hello gbk ok",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        manager.disconnect("test-server").await.expect("disconnect");
+        mock_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mode_with_minus_l_and_custom_chanmodes_updates_correct_member() {
+        let (_directory, _storage, manager, mut event_rx, _client_lines, inject, mock_task) =
+            connect_mock(1024).await;
+
+        for line in [
+            ":mock 005 tester CHANMODES=beI,kfL,lj,psmntir PREFIX=(ov)@+ :are supported",
+            ":tester!u@h JOIN #test",
+            ":mock 353 tester = #test :@tester bob",
+            ":mock 366 tester #test :End of /NAMES list.",
+        ] {
+            inject.send(line.to_string()).expect("inject");
+        }
+        assert!(wait_for_members(&mut event_rx, &["bob", "tester"], Duration::from_secs(5)).await);
+
+        inject
+            .send(":tester!u@h MODE #test -l+v bob".to_string())
+            .expect("inject mode");
+        assert_eq!(
+            expect_delta(next_member_event(&mut event_rx, Duration::from_secs(5)).await),
+            (vec![("bob".to_string(), "+".to_string())], Vec::new())
+        );
 
         manager.disconnect("test-server").await.expect("disconnect");
         mock_task.abort();

@@ -20,11 +20,6 @@ impl AppError {
         }
     }
 
-    pub fn with_details(mut self, details: impl Into<String>) -> Self {
-        self.details = Some(details.into());
-        self
-    }
-
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new("internal_error", message)
     }
@@ -39,10 +34,6 @@ impl AppError {
 
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new("unavailable", message)
-    }
-
-    pub fn from_error(error: impl fmt::Display) -> Self {
-        Self::internal(error.to_string())
     }
 }
 

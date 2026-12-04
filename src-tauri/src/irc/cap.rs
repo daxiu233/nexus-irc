@@ -13,13 +13,14 @@ pub const REQUESTED_CAPABILITIES: &[&str] = &[
     "batch",
     "echo-message",
     "cap-notify",
-    "chathistory",
+    "draft/chathistory",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapEntry {
     pub name: String,
     pub value: Option<String>,
+    pub disabled: bool,
 }
 
 fn unescape_cap_value(value: &str) -> String {
@@ -43,6 +44,7 @@ pub fn parse_capabilities(input: &str) -> Vec<CapEntry> {
     input
         .split_whitespace()
         .filter_map(|token| {
+            let disabled = token.trim_start_matches('~').starts_with('-');
             let token = token.trim_start_matches(['~', '-']);
             if token.is_empty() {
                 return None;
@@ -57,6 +59,7 @@ pub fn parse_capabilities(input: &str) -> Vec<CapEntry> {
                 Some(CapEntry {
                     name: name.to_ascii_lowercase(),
                     value,
+                    disabled,
                 })
             }
         })
@@ -68,7 +71,6 @@ pub struct CapNegotiator {
     offered: BTreeMap<String, Option<String>>,
     negotiated: BTreeSet<String>,
     requested: BTreeSet<String>,
-    ls_started: bool,
     ls_complete: bool,
     request_sent: bool,
     ended: bool,
@@ -77,7 +79,6 @@ pub struct CapNegotiator {
 impl CapNegotiator {
     pub fn begin_ls(&mut self) {
         self.offered.clear();
-        self.ls_started = true;
         self.ls_complete = false;
         self.request_sent = false;
         self.ended = false;
@@ -103,10 +104,6 @@ impl CapNegotiator {
             self.offered.remove(&entry.name);
             self.negotiated.remove(&entry.name);
         }
-    }
-
-    pub fn ls_started(&self) -> bool {
-        self.ls_started
     }
 
     pub fn ls_complete(&self) -> bool {
@@ -175,7 +172,9 @@ impl CapNegotiator {
     pub fn acknowledge(&mut self, capabilities: &str) {
         for entry in parse_capabilities(capabilities) {
             self.requested.remove(&entry.name);
-            if self.offered.contains_key(&entry.name) {
+            if entry.disabled {
+                self.negotiated.remove(&entry.name);
+            } else if self.offered.contains_key(&entry.name) {
                 self.negotiated.insert(entry.name);
             }
         }
@@ -213,10 +212,6 @@ impl CapNegotiator {
 
     pub fn mark_ended(&mut self) {
         self.ended = true;
-    }
-
-    pub fn ended(&self) -> bool {
-        self.ended
     }
 }
 
@@ -303,5 +298,22 @@ mod tests {
         caps.receive_ls("sasl=EXTERNAL server-time", false);
         let desired = caps.desired_capabilities(AuthMethod::SaslExternal, false, false);
         assert!(!desired.contains(&"sasl".to_string()));
+    }
+
+    #[test]
+    fn disabled_ack_removes_negotiated_cap_and_requests_draft_chathistory() {
+        let mut caps = CapNegotiator::default();
+        caps.begin_ls();
+        caps.receive_ls("multi-prefix draft/chathistory", false);
+        let desired = caps.desired_capabilities(AuthMethod::None, false, false);
+        assert!(desired.contains(&"draft/chathistory".to_string()));
+        caps.build_request(&desired).unwrap();
+        caps.acknowledge("multi-prefix draft/chathistory");
+        assert!(caps.is_negotiated("multi-prefix"));
+        assert!(caps.is_negotiated("draft/chathistory"));
+
+        caps.acknowledge("-multi-prefix");
+        assert!(!caps.is_negotiated("multi-prefix"));
+        assert!(caps.is_negotiated("draft/chathistory"));
     }
 }

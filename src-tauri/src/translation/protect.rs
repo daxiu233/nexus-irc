@@ -6,7 +6,6 @@ const PLACEHOLDER_SUFFIX: &str = "]]";
 
 #[derive(Debug, Default, Clone)]
 pub struct ProtectedText {
-    pub text: String,
     pub replacements: Vec<(String, String)>,
 }
 
@@ -90,25 +89,17 @@ impl Protector {
 
     pub fn finish(self, translated: &str) -> Result<String, String> {
         ProtectedText {
-            text: translated.to_string(),
             replacements: self.replacements,
         }
         .restore(translated)
     }
-
-    pub fn into_protected(self) -> ProtectedText {
-        ProtectedText {
-            text: String::new(),
-            replacements: self.replacements,
-        }
-    }
 }
 
+#[cfg(test)]
 pub fn protect_text(text: &str) -> (String, ProtectedText) {
     let mut protector = Protector::new();
     let protected = protector.protect(text);
     let tokens = ProtectedText {
-        text: protected.clone(),
         replacements: protector.replacements,
     };
     (protected, tokens)
@@ -125,10 +116,10 @@ fn protected_spans(text: &str) -> Vec<(usize, usize)> {
     ] {
         for captures in regex.captures_iter(text) {
             let matched = captures.get(1).or_else(|| captures.get(0));
-            if let Some(matched) = matched {
-                if matched.start() < matched.end() {
-                    spans.push((matched.start(), matched.end(), priority));
-                }
+            if let Some(matched) = matched
+                && matched.start() < matched.end()
+            {
+                spans.push((matched.start(), matched.end(), priority));
             }
         }
     }

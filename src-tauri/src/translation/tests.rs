@@ -207,7 +207,7 @@ async fn handle_connection(
         "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
         reason,
-        response.body.as_bytes().len()
+        response.body.len()
     );
     for (name, value) in response.headers {
         output.push_str(&name);
@@ -1121,4 +1121,142 @@ async fn model_discovery_reuses_saved_provider_secret() {
         requests[0].header("authorization"),
         Some("Bearer stored-key")
     );
+}
+
+#[tokio::test]
+async fn default_provider_selection_requires_default_or_fallback_flag() {
+    let server = start_server(vec![TestResponse::json(json!({"models": []}))]).await;
+    let (_directory, service) = empty_translation_service().await;
+    let mut provider = provider_config(
+        ProviderKind::Ollama,
+        &server.base_url,
+        Some("llama-test"),
+        false,
+        json!({}),
+    );
+    provider.is_default = false;
+    provider.is_fallback = false;
+    service
+        .inner
+        .storage
+        .save_provider(&provider)
+        .await
+        .expect("save provider");
+
+    let error = match load_provider(&service.inner, None).await {
+        Ok(_) => panic!("non-default provider must not be auto-selected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "unavailable");
+}
+
+#[tokio::test]
+async fn allow_cloud_translation_false_blocks_cloud_but_allows_local_ollama() {
+    let (_directory, service) = empty_translation_service().await;
+    let mut prefs = service
+        .inner
+        .storage
+        .get_preferences()
+        .await
+        .expect("preferences");
+    prefs.allow_cloud_translation = false;
+    service
+        .inner
+        .storage
+        .save_preferences(&prefs)
+        .await
+        .expect("save preferences");
+
+    let cloud = provider_config(
+        ProviderKind::OpenAi,
+        "https://api.openai.com",
+        Some("gpt-4o-mini"),
+        false,
+        json!({}),
+    );
+    service
+        .inner
+        .storage
+        .save_provider(&cloud)
+        .await
+        .expect("save cloud");
+    let err = match load_provider(&service.inner, Some(&cloud.id)).await {
+        Ok(_) => panic!("cloud provider should be blocked"),
+        Err(error) => error,
+    };
+    assert_eq!(err.code, "translation_privacy");
+
+    let local = provider_config(
+        ProviderKind::Ollama,
+        "http://127.0.0.1:11434",
+        Some("qwen2.5"),
+        false,
+        json!({}),
+    );
+    service
+        .inner
+        .storage
+        .save_provider(&local)
+        .await
+        .expect("save local");
+    assert!(load_provider(&service.inner, Some(&local.id)).await.is_ok());
+}
+
+#[tokio::test]
+async fn model_discovery_does_not_send_saved_secret_to_changed_origin() {
+    let original_server = start_server(vec![]).await;
+    let other_server = start_server(vec![TestResponse::json(json!({
+        "data": [{"id": "gpt-other"}]
+    }))])
+    .await;
+    let directory = tempfile::tempdir().expect("temp dir");
+    let storage = Arc::new(
+        Storage::connect(&directory.path().join("nexusirc.db"))
+            .await
+            .expect("storage"),
+    );
+    let provider = provider_config(
+        ProviderKind::OpenAiCompatible,
+        &original_server.base_url,
+        Some("model-a"),
+        true,
+        json!({}),
+    );
+    storage
+        .save_provider(&provider)
+        .await
+        .expect("save provider");
+    let key = format!("provider/{}/api_key", provider.id);
+    storage
+        .set_provider_secret_ref(&provider.id, Some(&key))
+        .await
+        .expect("secret ref");
+    let credentials = Arc::new(MemorySecretStore::new());
+    credentials
+        .set(&key, "stored-key")
+        .await
+        .expect("set secret");
+    let service = TranslationService::new(
+        storage,
+        credentials as Arc<dyn SecretStore>,
+        reqwest::Client::new(),
+        EventBus::new(8),
+    );
+
+    let models = service
+        .list_models(ProviderModelsRequest {
+            id: Some(provider.id),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: Some(other_server.base_url.clone()),
+            secret: None,
+            config: json!({}),
+        })
+        .await
+        .expect("list models");
+    assert_eq!(models, vec!["gpt-other"]);
+    let requests = other_server
+        .requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(requests[0].header("authorization"), None);
 }

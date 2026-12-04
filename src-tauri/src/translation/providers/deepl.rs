@@ -1,5 +1,5 @@
 use super::common;
-use crate::models::{ProviderCapabilities, ProviderConfig, ProviderKind};
+use crate::models::{ProviderCapabilities, ProviderConfig};
 use crate::translation::language;
 use crate::translation::provider::{
     LanguageTag, ProviderMeta, TranslateError, TranslateRequest, TranslateResponse,
@@ -83,20 +83,8 @@ struct DeepLTranslation {
 
 #[async_trait]
 impl TranslationProvider for DeepLProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::DeepL
-    }
-
     fn capabilities(&self) -> ProviderCapabilities {
         self.meta.capabilities.clone()
-    }
-
-    fn id(&self) -> &str {
-        &self.meta.id
-    }
-
-    fn name(&self) -> &str {
-        &self.meta.name
     }
 
     fn model(&self) -> Option<&str> {
@@ -167,10 +155,6 @@ impl TranslationProvider for DeepLProvider {
             }),
             latency_ms: started.elapsed().as_millis() as u64,
         })
-    }
-
-    async fn detect(&self, _text: &str) -> Result<Option<LanguageTag>, TranslateError> {
-        Ok(None)
     }
 
     async fn health_check(&self) -> Result<(), TranslateError> {

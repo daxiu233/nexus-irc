@@ -80,10 +80,10 @@ pub fn should_translate_text(text: &str, target: &LanguageTag) -> bool {
     if !has_translatable_text(trimmed) {
         return false;
     }
-    if let Some(detected) = detect_language(trimmed) {
-        if detected.is_same_language(target) {
-            return false;
-        }
+    if let Some(detected) = detect_language(trimmed)
+        && detected.is_same_language(target)
+    {
+        return false;
     }
     true
 }

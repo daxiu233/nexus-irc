@@ -1,12 +1,4 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import {
-  demoBootstrap,
-  demoMembers,
-  demoMessagesByConversation,
-  demoProviderHealth,
-  demoProviders,
-  demoSearchHits,
-} from "@/mocks/demo";
 import type {
   Bootstrap,
   ConnectionTestResult,
@@ -15,7 +7,6 @@ import type {
   DraftTranslationRequest,
   JoinPartRequest,
   Member,
-  Message,
   MessagePage,
   Preferences,
   ProviderConfig,
@@ -33,6 +24,11 @@ import type {
   TranslateMessageRequest,
 } from "@/types/ipc";
 
+let demoModulePromise: Promise<typeof import("@/mocks/demo")> | null = null;
+function loadDemo() {
+  return (demoModulePromise ??= import("@/mocks/demo"));
+}
+
 export function isDesktopRuntime(): boolean {
   return isTauri();
 }
@@ -43,6 +39,7 @@ export function isDemoMode(): boolean {
 
 export async function getBootstrap(): Promise<Bootstrap> {
   if (isDemoMode()) {
+    const { demoBootstrap } = await loadDemo();
     return structuredClone(demoBootstrap);
   }
 
@@ -77,6 +74,7 @@ export async function listMessages(
   const before = options.before ?? null;
 
   if (isDemoMode()) {
+    const { demoMessagesByConversation } = await loadDemo();
     const all = demoMessagesByConversation[conversationId] ?? [];
     const filtered =
       before === null ? all : all.filter((message) => message.timestamp < before);
@@ -114,6 +112,7 @@ export async function listServerMessages(
 
 export async function listMembers(conversationId: string): Promise<Member[]> {
   if (isDemoMode()) {
+    const { demoMembers } = await loadDemo();
     return structuredClone(demoMembers[conversationId] ?? []);
   }
   return invoke<Member[]>("list_members", { conversationId });
@@ -228,6 +227,7 @@ export async function translateDraft(
   request: DraftTranslationRequest,
 ): Promise<TranslationResult> {
   if (isDemoMode()) {
+    const { demoProviders } = await loadDemo();
     await new Promise((resolve) => setTimeout(resolve, 640));
     const provider = demoProviders.find((entry) => entry.id === "provider-deepl") ?? demoProviders[0];
     return {
@@ -251,6 +251,7 @@ export async function searchMessages(
   if (!normalized) return [];
 
   if (isDemoMode()) {
+    const { demoSearchHits } = await loadDemo();
     await new Promise((resolve) => setTimeout(resolve, 90));
     return structuredClone(
       demoSearchHits.filter(
@@ -304,6 +305,7 @@ export async function setFavorite(conversationId: string, favorite: boolean): Pr
 
 export async function getProviderHealth(): Promise<ProviderHealth[]> {
   if (isDemoMode()) {
+    const { demoProviderHealth } = await loadDemo();
     return structuredClone(Object.values(demoProviderHealth));
   }
   return invoke<ProviderHealth[]>("list_provider_health");
@@ -311,6 +313,7 @@ export async function getProviderHealth(): Promise<ProviderHealth[]> {
 
 export async function testProvider(providerId: string): Promise<ProviderHealth> {
   if (isDemoMode()) {
+    const { demoProviderHealth } = await loadDemo();
     await new Promise((resolve) => setTimeout(resolve, 850));
     const existing = demoProviderHealth[providerId];
     if (existing?.status === "error") return structuredClone(existing);
@@ -428,7 +431,3 @@ function mockDraftTranslation(text: string, targetLang: string): string {
 
   return `Translation preview: ${text}`;
 }
-
-export const mockMessagesForSearch: Message[] = structuredClone(
-  Object.values(demoMessagesByConversation).flat(),
-);

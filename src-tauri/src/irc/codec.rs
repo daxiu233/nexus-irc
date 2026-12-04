@@ -47,6 +47,32 @@ pub(crate) fn encoding_for_label(label: &str) -> io::Result<&'static Encoding> {
     Ok(encoding)
 }
 
+pub(crate) fn validate_line_for_encoding(
+    encoding: &'static Encoding,
+    line: &str,
+) -> Result<(), String> {
+    if line.is_empty() {
+        return Err("IRC line is empty".to_string());
+    }
+    if line.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0')) {
+        return Err("IRC line contains a line break".to_string());
+    }
+    let (encoded, _, had_errors) = encoding.encode(line);
+    if had_errors {
+        return Err(format!(
+            "outbound IRC line contains characters not representable in {}",
+            encoding.name()
+        ));
+    }
+    let total_len = encoded.len() + LINE_ENDING.len();
+    if total_len > MAX_OUTBOUND_LINE_BYTES {
+        return Err(format!(
+            "outbound IRC line is {total_len} bytes; limit is {MAX_OUTBOUND_LINE_BYTES}"
+        ));
+    }
+    Ok(())
+}
+
 fn invalid_data(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }

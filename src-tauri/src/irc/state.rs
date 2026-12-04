@@ -50,9 +50,36 @@ impl CaseMapping {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChanModes {
+    pub list: String,
+    pub always_arg: String,
+    pub set_only_arg: String,
+    pub no_arg: String,
+}
+
+impl Default for ChanModes {
+    fn default() -> Self {
+        Self {
+            list: "beI".to_string(),
+            always_arg: "k".to_string(),
+            set_only_arg: "l".to_string(),
+            no_arg: "imnpst".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedChannelMode {
+    pub adding: bool,
+    pub mode: char,
+    pub argument: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Isupport {
     pub prefix_modes: Vec<(char, char)>,
+    pub chanmodes: ChanModes,
     pub chantypes: String,
     pub casemapping: CaseMapping,
     pub statusmsg: String,
@@ -66,6 +93,7 @@ impl Default for Isupport {
     fn default() -> Self {
         Self {
             prefix_modes: vec![('o', '@'), ('v', '+')],
+            chanmodes: ChanModes::default(),
             chantypes: "#&".to_string(),
             casemapping: CaseMapping::Rfc1459,
             statusmsg: String::new(),
@@ -79,6 +107,23 @@ impl Default for Isupport {
 
 impl Isupport {
     pub fn apply_token(&mut self, token: &str) {
+        if let Some(negated) = token.strip_prefix('-') {
+            let key = negated
+                .split_once('=')
+                .map_or(negated, |(key, _)| key)
+                .to_ascii_uppercase();
+            match key.as_str() {
+                "STATUSMSG" => self.statusmsg.clear(),
+                "NETWORK" => self.network = None,
+                "UTF8ONLY" => self.utf8only = false,
+                "TARGMAX" => self.targmax = None,
+                _ => {
+                    self.extra.remove(&key);
+                }
+            }
+            return;
+        }
+
         let (key, value) = match token.split_once('=') {
             Some((key, value)) => (key, Some(value)),
             None => (token, None),
@@ -87,10 +132,19 @@ impl Isupport {
 
         match key.as_str() {
             "PREFIX" => {
+                if let Some(prefixes) = value.and_then(parse_prefix) {
+                    self.prefix_modes = prefixes;
+                }
+            }
+            "CHANMODES" => {
                 if let Some(value) = value {
-                    if let Some(prefixes) = parse_prefix(value) {
-                        self.prefix_modes = prefixes;
-                    }
+                    let mut parts = value.split(',');
+                    self.chanmodes = ChanModes {
+                        list: parts.next().unwrap_or_default().to_string(),
+                        always_arg: parts.next().unwrap_or_default().to_string(),
+                        set_only_arg: parts.next().unwrap_or_default().to_string(),
+                        no_arg: parts.next().unwrap_or_default().to_string(),
+                    };
                 }
             }
             "CHANTYPES" => {
@@ -119,6 +173,41 @@ impl Isupport {
                 self.extra.insert(key, value.map(str::to_string));
             }
         }
+    }
+
+    pub fn parse_channel_modes(&self, args: &[&str]) -> Vec<ParsedChannelMode> {
+        let mut parsed = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            let modestring = args[index];
+            index += 1;
+            let mut adding = true;
+            for ch in modestring.chars() {
+                match ch {
+                    '+' => adding = true,
+                    '-' => adding = false,
+                    mode => {
+                        let takes_arg = self.prefix_for_mode(mode).is_some()
+                            || self.chanmodes.list.contains(mode)
+                            || self.chanmodes.always_arg.contains(mode)
+                            || (adding && self.chanmodes.set_only_arg.contains(mode));
+                        let argument = if takes_arg && index < args.len() {
+                            let arg = args[index].to_string();
+                            index += 1;
+                            Some(arg)
+                        } else {
+                            None
+                        };
+                        parsed.push(ParsedChannelMode {
+                            adding,
+                            mode,
+                            argument,
+                        });
+                    }
+                }
+            }
+        }
+        parsed
     }
 
     pub fn normalize_name(&self, name: &str) -> String {
@@ -230,12 +319,6 @@ impl MemberList {
 
     pub fn get(&self, nick_key: &str) -> Option<&Member> {
         self.members.get(nick_key)
-    }
-
-    pub fn rename(&mut self, old_key: &str, mut member: Member) {
-        self.members.remove(old_key);
-        member.nick_key = member.nick_key.clone();
-        self.members.insert(member.nick_key.clone(), member);
     }
 
     pub fn apply_mode(
@@ -406,5 +489,48 @@ mod tests {
         assert!(batches.is_chathistory("abc"));
         batches.end("abc");
         assert!(!batches.is_chathistory("abc"));
+    }
+
+    #[test]
+    fn parses_channel_modes_using_isupport_chanmodes_and_unsets_tokens() {
+        let mut isupport = Isupport::default();
+        isupport.apply_token("PREFIX=(ov)@+");
+        isupport.apply_token("CHANMODES=beI,kfL,lj,psmntir");
+        isupport.apply_token("UTF8ONLY");
+        assert!(isupport.utf8only);
+        isupport.apply_token("-UTF8ONLY");
+        assert!(!isupport.utf8only);
+
+        let parsed = isupport.parse_channel_modes(&["+f-l+v-j+o", "[5t]:10", "alice", "bob"]);
+        assert_eq!(
+            parsed,
+            vec![
+                ParsedChannelMode {
+                    adding: true,
+                    mode: 'f',
+                    argument: Some("[5t]:10".to_string()),
+                },
+                ParsedChannelMode {
+                    adding: false,
+                    mode: 'l',
+                    argument: None,
+                },
+                ParsedChannelMode {
+                    adding: true,
+                    mode: 'v',
+                    argument: Some("alice".to_string()),
+                },
+                ParsedChannelMode {
+                    adding: false,
+                    mode: 'j',
+                    argument: None,
+                },
+                ParsedChannelMode {
+                    adding: true,
+                    mode: 'o',
+                    argument: Some("bob".to_string()),
+                },
+            ]
+        );
     }
 }

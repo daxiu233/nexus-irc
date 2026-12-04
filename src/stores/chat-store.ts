@@ -158,11 +158,18 @@ function idsOf(messages: Message[]): Set<string> {
   return ids;
 }
 
+export const MAX_INACTIVE_CONVERSATION_MESSAGES = 500;
+export const MAX_ACTIVE_CONVERSATION_MESSAGES = 1500;
+
 /**
  * Append one message, merging segments only at the tail: the existing list
  * is already merged, so only a trailing run of the same segment id can change.
  */
-export function appendToMessages(existing: Message[], message: Message): Message[] {
+export function appendToMessages(
+  existing: Message[],
+  message: Message,
+  maxLength?: number,
+): Message[] {
   const ids = idsOf(existing);
   const segment = parseSegmentMsgid(message.serverMsgid);
   let start = existing.length;
@@ -176,6 +183,14 @@ export function appendToMessages(existing: Message[], message: Message): Message
   }
   const tail = mergeMessageSegments([...existing.slice(start), message]);
   const next = start === existing.length ? [...existing, ...tail] : [...existing.slice(0, start), ...tail];
+  if (maxLength && next.length > maxLength) {
+    const trimmed = next.slice(next.length - maxLength);
+    messageIdIndex.set(
+      trimmed,
+      new Set(trimmed.map((item) => item.id)),
+    );
+    return trimmed;
+  }
   ids.add(message.id);
   messageIdIndex.set(next, ids);
   return next;
@@ -1031,11 +1046,27 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           })
         : state.servers;
 
+      const cap =
+        state.activeConversationId === message.conversationId
+          ? MAX_ACTIVE_CONVERSATION_MESSAGES
+          : MAX_INACTIVE_CONVERSATION_MESSAGES;
+      const updatedMessages = appendToMessages(existing, message, cap);
+      const wasTrimmed =
+        existing.length > 0 &&
+        updatedMessages.length === cap &&
+        updatedMessages[0]?.id !== existing[0]?.id;
+
       return {
         messagesByConversation: {
           ...state.messagesByConversation,
-          [message.conversationId!]: appendToMessages(existing, message),
+          [message.conversationId!]: updatedMessages,
         },
+        hasMoreByConversation: wasTrimmed
+          ? {
+              ...state.hasMoreByConversation,
+              [message.conversationId!]: true,
+            }
+          : state.hasMoreByConversation,
         conversations,
         servers,
         unreadAnchorByConversation,

@@ -1,5 +1,5 @@
 use super::common;
-use crate::models::{ProviderCapabilities, ProviderConfig, ProviderKind};
+use crate::models::{ProviderCapabilities, ProviderConfig};
 use crate::translation::language;
 use crate::translation::provider::{
     LanguageTag, ProviderMeta, TranslateError, TranslateRequest, TranslateResponse,
@@ -16,7 +16,6 @@ pub struct LibreTranslateProvider {
     http: reqwest::Client,
     translate_url: String,
     languages_url: String,
-    detect_url: String,
     api_key: Option<String>,
 }
 
@@ -36,7 +35,6 @@ impl LibreTranslateProvider {
             http,
             translate_url: common::libretranslate_translate_url(&base),
             languages_url: common::libretranslate_languages_url(&base),
-            detect_url: common::libretranslate_detect_url(&base),
             api_key: secret.filter(|value| !value.trim().is_empty()),
         })
     }
@@ -65,20 +63,8 @@ fn detected_language(value: Option<Value>) -> Option<LanguageTag> {
 
 #[async_trait]
 impl TranslationProvider for LibreTranslateProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::LibreTranslate
-    }
-
     fn capabilities(&self) -> ProviderCapabilities {
         self.meta.capabilities.clone()
-    }
-
-    fn id(&self) -> &str {
-        &self.meta.id
-    }
-
-    fn name(&self) -> &str {
-        &self.meta.name
     }
 
     fn model(&self) -> Option<&str> {
@@ -135,33 +121,6 @@ impl TranslationProvider for LibreTranslateProvider {
             }),
             latency_ms: started.elapsed().as_millis() as u64,
         })
-    }
-
-    async fn detect(&self, text: &str) -> Result<Option<LanguageTag>, TranslateError> {
-        let mut body = json!({ "q": text });
-        if let Some(api_key) = self.api_key.as_ref() {
-            body["api_key"] = json!(api_key);
-        }
-        let response = self
-            .http
-            .post(&self.detect_url)
-            .timeout(common::request_timeout(10_000))
-            .json(&body)
-            .send()
-            .await
-            .map_err(common::map_transport_error)?;
-        let status = response.status();
-        let retry_after = common::retry_after_ms(response.headers());
-        let body = response.text().await.map_err(common::map_transport_error)?;
-        if !status.is_success() {
-            return Err(common::status_error(status, &body, retry_after));
-        }
-        let value: Value = serde_json::from_str(&body)
-            .map_err(|error| TranslateError::Parse(error.to_string()))?;
-        Ok(value
-            .get("language")
-            .and_then(Value::as_str)
-            .map(LanguageTag::new))
     }
 
     async fn health_check(&self) -> Result<(), TranslateError> {

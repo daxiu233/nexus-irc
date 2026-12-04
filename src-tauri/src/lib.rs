@@ -26,7 +26,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            let state = tauri::async_runtime::block_on(state::AppState::initialize(&app.handle()))?;
+            let state = tauri::async_runtime::block_on(state::AppState::initialize(app.handle()))?;
             app.manage(state);
             if let Some(window) = app.get_webview_window("main") {
                 paint_window_background(&window);

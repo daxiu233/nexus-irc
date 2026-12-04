@@ -227,7 +227,12 @@ impl TranslationService {
             return Err(AppError::invalid("消息内容为空"));
         }
         let conversation = match message.conversation_id.as_deref() {
-            Some(conversation_id) => self.inner.storage.get_conversation(conversation_id).await?,
+            Some(conversation_id) => {
+                self.inner
+                    .storage
+                    .get_conversation_light(conversation_id)
+                    .await?
+            }
             None => None,
         };
         let target = request
@@ -248,18 +253,18 @@ impl TranslationService {
                 .and_then(|conversation| conversation.provider_id.as_deref())
         });
         let provider = load_provider(&self.inner, provider_id).await?;
-        if !request.force {
-            if let Some(existing) = message.translation.as_ref() {
-                let same_target = existing
-                    .target_lang
-                    .as_deref()
-                    .map(LanguageTag::new)
-                    .is_some_and(|tag| tag.is_same_language(&target));
-                let same_provider =
-                    existing.provider_id.as_deref() == Some(provider.config.id.as_str());
-                if existing.status == TranslationStatus::Success && same_target && same_provider {
-                    return Ok(existing.clone());
-                }
+        if !request.force
+            && let Some(existing) = message.translation.as_ref()
+        {
+            let same_target = existing
+                .target_lang
+                .as_deref()
+                .map(LanguageTag::new)
+                .is_some_and(|tag| tag.is_same_language(&target));
+            let same_provider =
+                existing.provider_id.as_deref() == Some(provider.config.id.as_str());
+            if existing.status == TranslationStatus::Success && same_target && same_provider {
+                return Ok(existing.clone());
             }
         }
         run_message_translation(
@@ -469,15 +474,15 @@ impl TranslationService {
                 .map(|provider| provider.config.clone())
                 .unwrap_or(Value::Null)
         };
-        let base_url = request
+        let requested_base_url = request
             .base_url
             .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|provider| provider.base_url.clone())
-            });
+            .filter(|value| !value.is_empty());
+        let base_url = requested_base_url.clone().or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|provider| provider.base_url.clone())
+        });
         let secret = match request
             .secret
             .map(|value| value.trim().to_string())
@@ -485,7 +490,25 @@ impl TranslationService {
         {
             Some(secret) => Some(secret),
             None => match existing.as_ref() {
-                Some(provider) => self.load_provider_secret(&provider.id).await?,
+                Some(provider) => {
+                    let default_base = |kind: ProviderKind| match kind {
+                        ProviderKind::OpenAi => Some("https://api.openai.com"),
+                        ProviderKind::Ollama => Some("http://127.0.0.1:11434"),
+                        _ => None,
+                    };
+                    let effective_req = base_url.as_deref().or_else(|| default_base(request.kind));
+                    let effective_existing = provider
+                        .base_url
+                        .as_deref()
+                        .or_else(|| default_base(provider.kind));
+                    if provider.kind == request.kind
+                        && common::same_origin(effective_req, effective_existing)
+                    {
+                        self.load_provider_secret(&provider.id).await?
+                    } else {
+                        None
+                    }
+                }
                 None => None,
             },
         };
@@ -528,8 +551,6 @@ impl TranslationService {
         self.inner.credentials.get(&key).await
     }
 }
-
-pub type SharedTranslation = Arc<TranslationService>;
 
 async fn run_worker(inner: Arc<TranslationInner>, mut receiver: mpsc::Receiver<TranslationJob>) {
     while let Some(job) = receiver.recv().await {
@@ -609,12 +630,10 @@ async fn run_message_translation(
         &message.content,
     );
 
-    if !force {
-        if let Some(cached) = get_cached_details(inner, &key).await? {
-            let view = cached_view(provider, target, detected.clone(), cached);
-            persist_and_emit(inner, &message.id, &view).await;
-            return Ok(view);
-        }
+    if !force && let Some(cached) = get_cached_details(inner, &key).await? {
+        let view = cached_view(provider, target, detected.clone(), cached);
+        persist_and_emit(inner, &message.id, &view).await;
+        return Ok(view);
     }
 
     let guard = if force {
@@ -680,7 +699,7 @@ async fn run_message_translation(
         .as_ref()
         .or(detected.as_ref())
         .map(|tag| tag.as_str().to_string());
-    let model = response.model.clone().or_else(|| provider_model(&provider));
+    let model = response.model.clone().or_else(|| provider_model(provider));
     let view = TranslationView {
         status: TranslationStatus::Success,
         content: Some(translated.clone()),
@@ -836,21 +855,24 @@ async fn build_loaded_provider(
             let providers = inner.storage.list_providers().await?;
             providers
                 .into_iter()
-                .filter(|provider| provider.enabled)
-                .min_by_key(|provider| {
-                    if provider.is_default {
-                        0
-                    } else if provider.is_fallback {
-                        1
-                    } else {
-                        2
-                    }
+                .filter(|provider| {
+                    provider.enabled && (provider.is_default || provider.is_fallback)
                 })
-                .ok_or_else(|| AppError::unavailable("没有启用可用的翻译服务商"))?
+                .min_by_key(|provider| if provider.is_default { 0 } else { 1 })
+                .ok_or_else(|| AppError::unavailable("没有启用可用的默认或备选翻译服务商"))?
         }
     };
     if !config.enabled {
         return Err(AppError::unavailable("翻译服务商已禁用"));
+    }
+    let preferences = inner.storage.get_preferences().await?;
+    if !preferences.allow_cloud_translation
+        && common::is_cloud_provider(config.kind, config.base_url.as_deref())
+    {
+        return Err(AppError::new(
+            "translation_privacy",
+            "云端翻译已在隐私设置中关闭",
+        ));
     }
     let secret_ref = inner.storage.provider_secret_ref(&config.id).await?;
     let secret = match secret_ref {

@@ -5,6 +5,47 @@ pub fn parse_line(line: &str) -> Result<Message, irc_proto::error::ProtocolError
     line.parse()
 }
 
+/// Splits the IRC parameters following the command in a raw IRC line, preserving
+/// all parameter boundaries beyond `irc-proto`'s 14-parameter cap.
+pub fn raw_command_params(raw: &str) -> Vec<&str> {
+    let mut rest = raw.trim_end_matches(['\r', '\n']);
+    if rest.starts_with('@') {
+        let Some((_, after_tags)) = rest.split_once(' ') else {
+            return Vec::new();
+        };
+        rest = after_tags.trim_start_matches(' ');
+    }
+    if rest.starts_with(':') {
+        let Some((_, after_prefix)) = rest.split_once(' ') else {
+            return Vec::new();
+        };
+        rest = after_prefix.trim_start_matches(' ');
+    }
+    let Some((_, after_command)) = rest.split_once(' ') else {
+        return Vec::new();
+    };
+    rest = after_command.trim_start_matches(' ');
+
+    let mut params = Vec::new();
+    while !rest.is_empty() {
+        if let Some(trailing) = rest.strip_prefix(':') {
+            params.push(trailing);
+            break;
+        }
+        match rest.split_once(' ') {
+            Some((head, tail)) => {
+                params.push(head);
+                rest = tail.trim_start_matches(' ');
+            }
+            None => {
+                params.push(rest);
+                break;
+            }
+        }
+    }
+    params
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TagMap {
     values: BTreeMap<String, Option<String>>,
@@ -185,5 +226,17 @@ mod tests {
         assert_eq!(sender.nick, "alice");
         assert_eq!(sender.user, Some("user"));
         assert_eq!(sender.host, Some("example.test"));
+    }
+
+    #[test]
+    fn parses_raw_command_params_with_tags_prefix_and_trailing() {
+        assert_eq!(
+            raw_command_params("@time=2026-12-04T10:00:00Z :op!u@h MODE #rust +o-l+v alice bob"),
+            vec!["#rust", "+o-l+v", "alice", "bob"]
+        );
+        assert_eq!(
+            raw_command_params(":server 005 nick A=1 B=2 :are supported by this server"),
+            vec!["nick", "A=1", "B=2", "are supported by this server"]
+        );
     }
 }

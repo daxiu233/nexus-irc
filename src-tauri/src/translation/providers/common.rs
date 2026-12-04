@@ -1,3 +1,4 @@
+use crate::models::ProviderKind;
 use crate::translation::provider::TranslateError;
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
@@ -143,7 +144,7 @@ pub fn allows_insecure_http(config: &Value) -> bool {
 
 /// Loopback, private (RFC 1918 / unique-local), link-local and `.local` /
 /// `.localhost` hosts never leave the user's machine or LAN.
-fn is_local_host(url: &Url) -> bool {
+pub fn is_local_host(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
         Some(url::Host::Ipv6(ip)) => {
@@ -155,6 +156,54 @@ fn is_local_host(url: &Url) -> bool {
             domain == "localhost" || domain.ends_with(".localhost") || domain.ends_with(".local")
         }
         None => false,
+    }
+}
+
+/// Returns true when `left` and `right` represent the same `(scheme, host, port)`
+/// origin, or when both are absent/empty.
+pub fn same_origin(left: Option<&str>, right: Option<&str>) -> bool {
+    let left = left.map(str::trim).filter(|value| !value.is_empty());
+    let right = right.map(str::trim).filter(|value| !value.is_empty());
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            let Ok(left_url) = Url::parse(left) else {
+                return false;
+            };
+            let Ok(right_url) = Url::parse(right) else {
+                return false;
+            };
+            let left_host = left_url
+                .host_str()
+                .map(|host| host.trim_end_matches('.').to_ascii_lowercase());
+            let right_host = right_url
+                .host_str()
+                .map(|host| host.trim_end_matches('.').to_ascii_lowercase());
+            left_host.is_some()
+                && left_url.scheme() == right_url.scheme()
+                && left_host == right_host
+                && left_url.port_or_known_default() == right_url.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+/// Returns true when requests to this provider would leave the local machine/LAN.
+pub fn is_cloud_provider(kind: ProviderKind, base_url: Option<&str>) -> bool {
+    let url_is_local = |raw: &str| {
+        Url::parse(raw.trim())
+            .map(|parsed| is_local_host(&parsed))
+            .unwrap_or(false)
+    };
+    let trimmed = base_url.map(str::trim).filter(|value| !value.is_empty());
+    match kind {
+        ProviderKind::DeepL | ProviderKind::GoogleCloud | ProviderKind::OpenAi => {
+            !trimmed.is_some_and(url_is_local)
+        }
+        ProviderKind::Ollama => trimmed.is_some_and(|raw| !url_is_local(raw)),
+        ProviderKind::LibreTranslate | ProviderKind::OpenAiCompatible => {
+            trimmed.map(|raw| !url_is_local(raw)).unwrap_or(true)
+        }
     }
 }
 
@@ -192,9 +241,7 @@ pub fn google_translate_url(base: &str) -> String {
         base.trim_end_matches("/translate").to_string()
     } else if base.ends_with("/v2") {
         base.to_string()
-    } else if base.ends_with("/translate") {
-        format!("{base}/v2")
-    } else if base.contains("/language/translate") {
+    } else if base.ends_with("/translate") || base.contains("/language/translate") {
         format!("{base}/v2")
     } else {
         format!("{base}/language/translate/v2")
@@ -203,10 +250,6 @@ pub fn google_translate_url(base: &str) -> String {
 
 pub fn google_languages_url(base: &str) -> String {
     format!("{}/languages", google_translate_url(base))
-}
-
-pub fn google_detect_url(base: &str) -> String {
-    format!("{}/detect", google_translate_url(base))
 }
 
 pub fn openai_chat_url(base: &str) -> String {
@@ -260,14 +303,6 @@ pub fn libretranslate_languages_url(base: &str) -> String {
         .strip_suffix("/translate")
         .map(|prefix| format!("{prefix}/languages"))
         .unwrap_or_else(|| format!("{translate}/languages"))
-}
-
-pub fn libretranslate_detect_url(base: &str) -> String {
-    let translate = libretranslate_translate_url(base);
-    translate
-        .strip_suffix("/translate")
-        .map(|prefix| format!("{prefix}/detect"))
-        .unwrap_or_else(|| format!("{translate}/detect"))
 }
 
 #[cfg(test)]

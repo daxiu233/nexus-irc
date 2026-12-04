@@ -175,9 +175,25 @@ impl Storage {
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'messages_fts'")
                 .fetch_optional(&self.pool)
                 .await?;
+        let delete_trigger_sql: Option<String> = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_fts_delete'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let update_trigger_sql: Option<String> = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_fts_update'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
         if current_sql
             .as_deref()
             .is_some_and(|sql| sql.to_ascii_lowercase().contains("trigram"))
+            && delete_trigger_sql
+                .as_deref()
+                .is_some_and(|sql| sql.to_ascii_lowercase().contains("rowid = old.rowid"))
+            && update_trigger_sql
+                .as_deref()
+                .is_some_and(|sql| sql.to_ascii_lowercase().contains("when"))
         {
             return Ok(());
         }
@@ -210,8 +226,8 @@ impl Storage {
         .await?;
         sqlx::query(
             r#"
-            INSERT INTO messages_fts (content, sender_nick, message_id, conversation_id)
-            SELECT content, coalesce(sender_nick, ''), id, coalesce(conversation_id, '')
+            INSERT INTO messages_fts (rowid, content, sender_nick, message_id, conversation_id)
+            SELECT rowid, content, coalesce(sender_nick, ''), id, coalesce(conversation_id, '')
             FROM messages
             "#,
         )
@@ -222,8 +238,9 @@ impl Storage {
             CREATE TRIGGER messages_fts_insert
             AFTER INSERT ON messages
             BEGIN
-                INSERT INTO messages_fts (content, sender_nick, message_id, conversation_id)
+                INSERT INTO messages_fts (rowid, content, sender_nick, message_id, conversation_id)
                 VALUES (
+                    new.rowid,
                     new.content,
                     coalesce(new.sender_nick, ''),
                     new.id,
@@ -239,7 +256,7 @@ impl Storage {
             CREATE TRIGGER messages_fts_delete
             AFTER DELETE ON messages
             BEGIN
-                DELETE FROM messages_fts WHERE message_id = old.id;
+                DELETE FROM messages_fts WHERE rowid = old.rowid;
             END
             "#,
         )
@@ -249,10 +266,14 @@ impl Storage {
             r#"
             CREATE TRIGGER messages_fts_update
             AFTER UPDATE OF content, sender_nick, conversation_id ON messages
+            WHEN old.content IS NOT new.content
+              OR old.sender_nick IS NOT new.sender_nick
+              OR old.conversation_id IS NOT new.conversation_id
             BEGIN
-                DELETE FROM messages_fts WHERE message_id = old.id;
-                INSERT INTO messages_fts (content, sender_nick, message_id, conversation_id)
+                DELETE FROM messages_fts WHERE rowid = old.rowid;
+                INSERT INTO messages_fts (rowid, content, sender_nick, message_id, conversation_id)
                 VALUES (
+                    new.rowid,
                     new.content,
                     coalesce(new.sender_nick, ''),
                     new.id,
@@ -592,6 +613,25 @@ impl Storage {
             .ok_or_else(|| AppError::not_found("conversation not found"))
     }
 
+    /// Lightweight conversation lookup without unread/mention count queries,
+    /// suitable for hot paths such as incoming message auto-translation.
+    pub async fn get_conversation_light(&self, id: &str) -> AppResult<Option<Conversation>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                c.id, c.server_id, c.kind, c.name, c.name_key, c.topic, c.is_joined,
+                c.is_favorite, c.sort_order, c.translation_enabled, c.target_lang,
+                c.display_mode, c.provider_id, c.context_enabled, 0 AS unread_count
+            FROM conversations c
+            WHERE c.id = ?
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_conversation).transpose()
+    }
+
     pub async fn get_conversation(&self, id: &str) -> AppResult<Option<Conversation>> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"
@@ -615,6 +655,7 @@ impl Storage {
         Ok(Some(conversation))
     }
 
+    #[cfg(test)]
     pub async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation> {
         validate_conversation(conversation)?;
         upsert_conversation(&self.pool, conversation).await?;
@@ -868,6 +909,7 @@ impl Storage {
             .await
     }
 
+    #[cfg(test)]
     pub async fn list_messages_with_cursor(
         &self,
         conversation_id: &str,
@@ -950,7 +992,7 @@ impl Storage {
                 r#"
                 SELECT {MESSAGE_COLUMNS}, c.name AS conversation_name, s.name AS server_name
                 FROM messages_fts f
-                JOIN messages m ON m.id = f.message_id
+                JOIN messages m ON m.rowid = f.rowid
                 LEFT JOIN conversations c ON c.id = m.conversation_id
                 JOIN servers s ON s.id = m.server_id
                 {MESSAGE_TRANSLATION_JOIN}
@@ -1313,6 +1355,7 @@ impl Storage {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn cache_translation(
         &self,
         cache_key: &str,
@@ -1355,6 +1398,7 @@ impl Storage {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn get_cached_translation(&self, cache_key: &str) -> AppResult<Option<String>> {
         let now = now_ms();
         let row: Option<String> = sqlx::query_scalar(
@@ -1370,6 +1414,20 @@ impl Storage {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row)
+    }
+
+    pub async fn prune_expired_translation_cache(&self) -> AppResult<u64> {
+        let now = now_ms();
+        let result = sqlx::query(
+            r#"
+            DELETE FROM translation_cache
+            WHERE expires_at IS NOT NULL AND expires_at <= ?
+            "#,
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     pub async fn record_provider_usage(
@@ -2845,5 +2903,109 @@ mod tests {
         let loaded = storage.get_preferences().await.expect("load preferences");
         assert_eq!(loaded.theme, crate::models::Theme::Dark);
         assert_eq!(loaded.channel_width, 333);
+    }
+
+    #[tokio::test]
+    async fn fts_rowid_triggers_handle_updates_deletes_and_cache_pruning() {
+        let (_directory, storage) = test_storage().await;
+        storage
+            .save_server(&sample_server("server-1"))
+            .await
+            .expect("server");
+        storage
+            .save_conversation(&sample_conversation("server-1", None))
+            .await
+            .expect("conversation");
+
+        let delete_sql: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_fts_delete'",
+        )
+        .fetch_one(storage.pool())
+        .await
+        .expect("delete trigger");
+        assert!(
+            delete_sql
+                .to_ascii_lowercase()
+                .contains("rowid = old.rowid")
+        );
+
+        let mut msg = sample_message("m-fts", 100, "alpha phrase");
+        storage.insert_message(&msg).await.expect("insert");
+        assert_eq!(
+            storage
+                .search_messages_in("alpha", None, 10)
+                .await
+                .expect("search alpha")
+                .len(),
+            1
+        );
+
+        msg.content = "beta phrase".to_string();
+        storage.insert_message(&msg).await.expect("upsert");
+        assert!(
+            storage
+                .search_messages_in("alpha", None, 10)
+                .await
+                .expect("search old")
+                .is_empty()
+        );
+        assert_eq!(
+            storage
+                .search_messages_in("beta", None, 10)
+                .await
+                .expect("search beta")
+                .len(),
+            1
+        );
+
+        sqlx::query("DELETE FROM messages WHERE id = ?")
+            .bind("m-fts")
+            .execute(storage.pool())
+            .await
+            .expect("delete message");
+        assert!(
+            storage
+                .search_messages_in("beta", None, 10)
+                .await
+                .expect("search after delete")
+                .is_empty()
+        );
+
+        let light = storage
+            .get_conversation_light("conversation-1")
+            .await
+            .expect("light")
+            .expect("exists");
+        assert_eq!(light.unread_count, 0);
+
+        sqlx::query(
+            "INSERT INTO translation_cache (cache_key, source_text, target_lang, provider_id, translated_text, created_at, expires_at)
+             VALUES ('expired', 'hi', 'zh-CN', 'p1', '嗨', 1, 2),
+                    ('fresh', 'bye', 'zh-CN', 'p1', '再见', 1, ?)",
+        )
+        .bind(now_ms() + 60_000)
+        .execute(storage.pool())
+        .await
+        .expect("seed cache");
+        let pruned = storage
+            .prune_expired_translation_cache()
+            .await
+            .expect("prune");
+        assert_eq!(pruned, 1);
+        assert!(
+            storage
+                .get_cached_translation("expired")
+                .await
+                .expect("get expired")
+                .is_none()
+        );
+        assert_eq!(
+            storage
+                .get_cached_translation("fresh")
+                .await
+                .expect("get fresh")
+                .as_deref(),
+            Some("再见")
+        );
     }
 }

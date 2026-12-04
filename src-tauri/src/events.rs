@@ -19,9 +19,6 @@ pub enum AppEvent {
     MessageCreated {
         message: Message,
     },
-    MessageUpdated {
-        message: Message,
-    },
     /// Internal: a freshly received message has been written to the database.
     /// Work that needs the stored row (auto-translation) listens for this
     /// instead of `MessageCreated`, which fires before the write. Not
@@ -51,11 +48,6 @@ pub enum AppEvent {
     },
     ProviderHealthChanged {
         health: ProviderHealth,
-    },
-    Notification {
-        conversation_id: String,
-        title: String,
-        body: String,
     },
 }
 
@@ -88,10 +80,7 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                         AppEvent::ServerStatus { status } => {
                             app.emit("irc://status", json!({ "status": status }))
                         }
-                        AppEvent::MessageCreated { message }
-                        | AppEvent::MessageUpdated { message } => {
-                            app.emit("irc://message", message)
-                        }
+                        AppEvent::MessageCreated { message } => app.emit("irc://message", message),
                         AppEvent::TranslationUpdated {
                             message_id,
                             translation,
@@ -125,18 +114,6 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                         AppEvent::ProviderHealthChanged { health } => {
                             app.emit("translation://provider-health", health)
                         }
-                        AppEvent::Notification {
-                            conversation_id,
-                            title,
-                            body,
-                        } => app.emit(
-                            "app://notification",
-                            json!({
-                                "conversationId": conversation_id,
-                                "title": title,
-                                "body": body
-                            }),
-                        ),
                     };
                     if let Err(error) = result {
                         tracing::warn!(%error, "failed to emit app event");

@@ -1,6 +1,8 @@
 use crate::error::{AppError, AppResult};
 use async_trait::async_trait;
+#[cfg(test)]
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::RwLock;
 
 pub const KEYCHAIN_SERVICE: &str = "com.nexusirc.app";
@@ -81,17 +83,20 @@ impl SecretStore for KeychainStore {
     }
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemorySecretStore {
     values: RwLock<HashMap<String, String>>,
 }
 
+#[cfg(test)]
 impl MemorySecretStore {
     pub fn new() -> Self {
         Self::default()
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl SecretStore for MemorySecretStore {
     async fn set(&self, key: &str, value: &str) -> AppResult<()> {

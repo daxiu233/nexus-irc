@@ -1,5 +1,5 @@
 use super::common;
-use crate::models::{ProviderCapabilities, ProviderConfig, ProviderKind};
+use crate::models::{ProviderCapabilities, ProviderConfig};
 use crate::translation::language;
 use crate::translation::provider::{
     LanguageTag, ProviderMeta, TranslateError, TranslateRequest, TranslateResponse,
@@ -16,11 +16,8 @@ pub struct GoogleCloudProvider {
     http: reqwest::Client,
     translate_url: String,
     languages_url: String,
-    detect_url: String,
     secret: String,
 }
-
-pub type GoogleProvider = GoogleCloudProvider;
 
 impl GoogleCloudProvider {
     pub fn new(
@@ -40,7 +37,6 @@ impl GoogleCloudProvider {
             http,
             translate_url: common::google_translate_url(&base),
             languages_url: common::google_languages_url(&base),
-            detect_url: common::google_detect_url(&base),
             secret,
         })
     }
@@ -72,38 +68,10 @@ struct GoogleTranslation {
     detected_source_language: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct GoogleDetectResponse {
-    data: GoogleDetectData,
-}
-
-#[derive(Debug, Deserialize)]
-struct GoogleDetectData {
-    #[serde(default)]
-    detections: Vec<Vec<GoogleDetection>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GoogleDetection {
-    language: String,
-}
-
 #[async_trait]
 impl TranslationProvider for GoogleCloudProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::GoogleCloud
-    }
-
     fn capabilities(&self) -> ProviderCapabilities {
         self.meta.capabilities.clone()
-    }
-
-    fn id(&self) -> &str {
-        &self.meta.id
-    }
-
-    fn name(&self) -> &str {
-        &self.meta.name
     }
 
     fn model(&self) -> Option<&str> {
@@ -159,33 +127,6 @@ impl TranslationProvider for GoogleCloudProvider {
             }),
             latency_ms: started.elapsed().as_millis() as u64,
         })
-    }
-
-    async fn detect(&self, text: &str) -> Result<Option<LanguageTag>, TranslateError> {
-        let url = self.with_key(&self.detect_url)?;
-        let response = self
-            .http
-            .post(url)
-            .timeout(common::request_timeout(10_000))
-            .json(&json!({ "q": text }))
-            .send()
-            .await
-            .map_err(common::map_transport_error)?;
-        let status = response.status();
-        let retry_after = common::retry_after_ms(response.headers());
-        let body = response.text().await.map_err(common::map_transport_error)?;
-        if !status.is_success() {
-            return Err(common::status_error(status, &body, retry_after));
-        }
-        let parsed: GoogleDetectResponse = serde_json::from_str(&body)
-            .map_err(|error| TranslateError::Parse(error.to_string()))?;
-        Ok(parsed
-            .data
-            .detections
-            .into_iter()
-            .next()
-            .and_then(|detections| detections.into_iter().next())
-            .map(|detection| LanguageTag::new(detection.language)))
     }
 
     async fn health_check(&self) -> Result<(), TranslateError> {

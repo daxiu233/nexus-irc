@@ -9,25 +9,6 @@ pub enum SaslMechanism {
     External,
 }
 
-impl SaslMechanism {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Plain => "PLAIN",
-            Self::External => "EXTERNAL",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        if name.eq_ignore_ascii_case("PLAIN") {
-            Some(Self::Plain)
-        } else if name.eq_ignore_ascii_case("EXTERNAL") {
-            Some(Self::External)
-        } else {
-            None
-        }
-    }
-}
-
 pub fn plain_payload(account: &str, password: &str) -> Vec<u8> {
     let mut payload = Vec::with_capacity(account.len() + password.len() + 2);
     payload.push(0);
@@ -56,7 +37,7 @@ pub fn authenticate_chunks(encoded_payload: &str) -> Vec<String> {
         })
         .collect::<Vec<_>>();
 
-    if bytes.len() % SASL_CHUNK_SIZE == 0 {
+    if bytes.len().is_multiple_of(SASL_CHUNK_SIZE) {
         commands.push("AUTHENTICATE +".to_string());
     }
 

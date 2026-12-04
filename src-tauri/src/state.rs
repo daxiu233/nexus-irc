@@ -1,6 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::events::{AppEvent, EventBus, spawn_bridge};
 use crate::irc::IrcManager;
+use crate::models::MessageKind;
 use crate::security::{KeychainStore, SecretStore};
 use crate::storage::Storage;
 use crate::translation::TranslationService;
@@ -12,8 +13,6 @@ pub struct AppState {
     pub irc: Arc<IrcManager>,
     pub translation: Arc<TranslationService>,
     pub credentials: Arc<dyn SecretStore>,
-    pub events: EventBus,
-    pub http: reqwest::Client,
 }
 
 impl AppState {
@@ -61,6 +60,19 @@ impl AppState {
             events.clone(),
         ));
 
+        let prune_storage = Arc::clone(&storage);
+        tauri::async_runtime::spawn(async move {
+            match prune_storage.prune_expired_translation_cache().await {
+                Ok(pruned) if pruned > 0 => {
+                    tracing::debug!(pruned, "pruned expired translation cache rows");
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "failed to prune expired translation cache");
+                }
+            }
+        });
+
         let mut translation_rx = events.subscribe();
         let translation_storage = Arc::clone(&storage);
         let translation_service = Arc::clone(&translation);
@@ -75,17 +87,19 @@ impl AppState {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
                 // Wait for the row to be stored: translations reference it.
-                if let AppEvent::MessagePersisted { message } = event {
-                    if message.is_history {
-                        continue;
-                    }
-                    if let Some(conversation_id) = message.conversation_id.as_deref() {
-                        if let Ok(Some(conversation)) =
-                            translation_storage.get_conversation(conversation_id).await
-                        {
-                            translation_service.enqueue_message(&message, &conversation);
-                        }
-                    }
+                if let AppEvent::MessagePersisted { message } = event
+                    && !message.is_history
+                    && !message.is_own
+                    && matches!(
+                        message.kind,
+                        MessageKind::Privmsg | MessageKind::Notice | MessageKind::Action
+                    )
+                    && let Some(conversation_id) = message.conversation_id.as_deref()
+                    && let Ok(Some(conversation)) = translation_storage
+                        .get_conversation_light(conversation_id)
+                        .await
+                {
+                    translation_service.enqueue_message(&message, &conversation);
                 }
             }
         });
@@ -95,8 +109,6 @@ impl AppState {
             irc,
             translation,
             credentials,
-            events,
-            http,
         })
     }
 }

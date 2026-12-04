@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::models::{ProviderConfig, ProviderKind};
+use crate::models::ProviderConfig;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -128,8 +128,6 @@ pub enum TranslateError {
     Unavailable(String),
     #[error("响应解析失败：{0}")]
     Parse(String),
-    #[error("请求已取消")]
-    Cancelled,
 }
 
 impl TranslateError {
@@ -162,7 +160,6 @@ impl TranslateError {
             Self::ContentTooLarge => "translation_content_too_large",
             Self::Unavailable(_) => "translation_unavailable",
             Self::Parse(_) => "translation_parse_error",
-            Self::Cancelled => "translation_cancelled",
         }
     }
 }
@@ -176,8 +173,6 @@ impl From<TranslateError> for AppError {
 #[derive(Debug, Clone)]
 pub struct ProviderMeta {
     pub id: String,
-    pub name: String,
-    pub kind: ProviderKind,
     pub model: Option<String>,
     pub capabilities: ProviderCapabilities,
 }
@@ -186,8 +181,6 @@ impl ProviderMeta {
     pub fn from_config(config: &ProviderConfig) -> Self {
         Self {
             id: config.id.clone(),
-            name: config.name.clone(),
-            kind: config.kind,
             model: config.model.clone(),
             capabilities: config.capabilities.clone(),
         }
@@ -196,17 +189,7 @@ impl ProviderMeta {
 
 #[async_trait]
 pub trait TranslationProvider: Send + Sync {
-    fn kind(&self) -> ProviderKind;
-
     fn capabilities(&self) -> ProviderCapabilities;
-
-    fn id(&self) -> &str {
-        ""
-    }
-
-    fn name(&self) -> &str {
-        ""
-    }
 
     fn model(&self) -> Option<&str> {
         None
@@ -216,8 +199,6 @@ pub trait TranslationProvider: Send + Sync {
         &self,
         request: TranslateRequest,
     ) -> Result<TranslateResponse, TranslateError>;
-
-    async fn detect(&self, text: &str) -> Result<Option<LanguageTag>, TranslateError>;
 
     async fn health_check(&self) -> Result<(), TranslateError>;
 }

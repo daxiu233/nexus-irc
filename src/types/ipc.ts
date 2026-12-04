@@ -234,6 +234,7 @@ export interface Preferences {
   channelWidth: number;
   memberWidth: number;
   notificationsEnabled: boolean;
+  allowCloudTranslation?: boolean;
 }
 
 export interface Bootstrap {

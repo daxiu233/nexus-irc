@@ -327,21 +327,6 @@ pub struct TranslationView {
     pub model: Option<String>,
 }
 
-impl TranslationView {
-    pub fn pending(target_lang: impl Into<String>) -> Self {
-        Self {
-            status: TranslationStatus::Pending,
-            content: None,
-            provider_id: None,
-            provider_name: None,
-            source_lang: None,
-            target_lang: Some(target_lang.into()),
-            error: None,
-            model: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -439,6 +424,12 @@ pub struct Preferences {
     pub channel_width: u32,
     pub member_width: u32,
     pub notifications_enabled: bool,
+    #[serde(default = "default_true")]
+    pub allow_cloud_translation: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Preferences {
@@ -457,6 +448,7 @@ impl Default for Preferences {
             channel_width: 264,
             member_width: 244,
             notifications_enabled: true,
+            allow_cloud_translation: true,
         }
     }
 }

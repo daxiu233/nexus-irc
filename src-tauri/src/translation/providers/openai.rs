@@ -1,8 +1,7 @@
 use super::{common, prompt};
-use crate::models::{ProviderCapabilities, ProviderConfig, ProviderKind};
+use crate::models::{ProviderCapabilities, ProviderConfig};
 use crate::translation::provider::{
-    LanguageTag, ProviderMeta, TranslateError, TranslateRequest, TranslateResponse,
-    TranslationProvider, Usage,
+    ProviderMeta, TranslateError, TranslateRequest, TranslateResponse, TranslationProvider, Usage,
 };
 use async_trait::async_trait;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -20,8 +19,6 @@ pub struct OpenAiProvider {
     max_tokens: Option<u64>,
     organization: Option<String>,
 }
-
-pub type OpenAIProvider = OpenAiProvider;
 
 impl OpenAiProvider {
     pub fn new(
@@ -177,20 +174,8 @@ fn content_to_text(value: &Value) -> Option<String> {
 
 #[async_trait]
 impl TranslationProvider for OpenAiProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::OpenAi
-    }
-
     fn capabilities(&self) -> ProviderCapabilities {
         self.meta.capabilities.clone()
-    }
-
-    fn id(&self) -> &str {
-        &self.meta.id
-    }
-
-    fn name(&self) -> &str {
-        &self.meta.name
     }
 
     fn model(&self) -> Option<&str> {
@@ -230,10 +215,6 @@ impl TranslationProvider for OpenAiProvider {
             }),
             latency_ms: started.elapsed().as_millis() as u64,
         })
-    }
-
-    async fn detect(&self, _text: &str) -> Result<Option<LanguageTag>, TranslateError> {
-        Ok(None)
     }
 
     async fn health_check(&self) -> Result<(), TranslateError> {

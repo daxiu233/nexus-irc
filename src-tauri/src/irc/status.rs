@@ -4,7 +4,6 @@ use std::sync::{Arc, RwLock};
 
 #[derive(Clone)]
 pub struct StatusSink {
-    server_id: String,
     status: Arc<RwLock<ConnectionStatus>>,
     events: EventBus,
 }
@@ -14,18 +13,13 @@ impl StatusSink {
         let server_id = server_id.into();
         Arc::new(Self {
             status: Arc::new(RwLock::new(ConnectionStatus {
-                server_id: server_id.clone(),
+                server_id,
                 state: ConnectionState::Disconnected,
                 message: None,
                 since: now_ms(),
             })),
-            server_id,
             events,
         })
-    }
-
-    pub fn server_id(&self) -> &str {
-        &self.server_id
     }
 
     pub fn set(&self, state: ConnectionState, message: Option<String>) {

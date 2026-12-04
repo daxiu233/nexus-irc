@@ -102,14 +102,13 @@ pub async fn update_server(
     let previous = state.storage.get_server(&server.id).await?;
     let saved = state.storage.save_server(&server).await?;
     // A running session keeps its old config otherwise (review #24).
-    if let Some(previous) = previous {
-        if let Err(error) = state
+    if let Some(previous) = previous
+        && let Err(error) = state
             .irc
             .apply_updated_config(&previous, saved.clone())
             .await
-        {
-            tracing::warn!(%error, server_id = %saved.id, "failed to apply server config");
-        }
+    {
+        tracing::warn!(%error, server_id = %saved.id, "failed to apply server config");
     }
     Ok(saved)
 }
@@ -370,7 +369,30 @@ pub async fn save_provider(
             .map(|value| value.capabilities.clone())
             .unwrap_or_default(),
     };
-    let saved = state.storage.save_provider(&provider).await?;
+    let endpoint_changed = existing.as_ref().is_some_and(|prev| {
+        let default_base = |kind: crate::models::ProviderKind| match kind {
+            crate::models::ProviderKind::OpenAi => Some("https://api.openai.com"),
+            crate::models::ProviderKind::Ollama => Some("http://127.0.0.1:11434"),
+            _ => None,
+        };
+        let prev_url = prev.base_url.as_deref().or_else(|| default_base(prev.kind));
+        let next_url = provider
+            .base_url
+            .as_deref()
+            .or_else(|| default_base(provider.kind));
+        prev.kind != provider.kind
+            || !crate::translation::providers::common::same_origin(prev_url, next_url)
+    });
+    let mut saved = state.storage.save_provider(&provider).await?;
+    if endpoint_changed {
+        let key = format!("provider/{}/api_key", saved.id);
+        let _ = state.credentials.delete(&key).await;
+        state
+            .storage
+            .set_provider_secret_ref(&saved.id, None)
+            .await?;
+        saved.has_secret = false;
+    }
 
     if saved.is_default || saved.is_fallback {
         for mut other in state.storage.list_providers().await? {
@@ -450,12 +472,19 @@ pub async fn set_server_secret(
             )));
         }
     }
+    if state.storage.get_server(&server_id).await?.is_none() {
+        return Err(AppError::not_found("server not found"));
+    }
     let key = format!("server/{server_id}/{kind}");
     state.credentials.set(&key, &secret).await?;
-    state
+    if let Err(error) = state
         .storage
         .set_server_secret_ref(&server_id, &kind, Some(&key))
-        .await?;
+        .await
+    {
+        let _ = state.credentials.delete(&key).await;
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -515,10 +544,15 @@ pub async fn set_preference(
     let object = json
         .as_object_mut()
         .ok_or_else(|| AppError::internal("preferences are not an object"))?;
+    let key_copy = key.clone();
     object.insert(key, value);
     let preferences: Preferences = serde_json::from_value(json)
         .map_err(|error| AppError::invalid(format!("invalid preference value: {error}")))?;
-    state.storage.save_preferences(&preferences).await
+    state.storage.save_preferences(&preferences).await?;
+    if key_copy == "allowCloudTranslation" {
+        state.translation.invalidate_providers();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -633,25 +667,34 @@ pub async fn import_workspace(
     }
 
     let existing_servers = state.storage.list_servers().await?;
+    let existing_conversations = state.storage.list_conversations().await?;
     let mut server_ids = existing_servers
         .iter()
         .map(|server| server.id.clone())
         .collect::<HashSet<_>>();
+    let normalize_opt = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_ascii_lowercase)
+    };
     for server in &import.servers {
         // Saved secret references survive save_server, so re-pointing an
         // existing server at another endpoint would hand its stored
         // passwords to whoever runs that endpoint.
-        if let Some(existing) = existing_servers.iter().find(|item| item.id == server.id) {
-            if !existing.host.eq_ignore_ascii_case(server.host.trim())
+        if let Some(existing) = existing_servers.iter().find(|item| item.id == server.id)
+            && (!existing.host.eq_ignore_ascii_case(server.host.trim())
                 || existing.port != server.port
                 || existing.tls != server.tls
-            {
-                return Err(AppError::invalid(format!(
-                    "workspace would change the address of existing server {}; \
-                     remove it first or edit it manually",
-                    existing.name
-                )));
-            }
+                || normalize_opt(&existing.tls_server_name)
+                    != normalize_opt(&server.tls_server_name))
+        {
+            return Err(AppError::invalid(format!(
+                "workspace would change the address of existing server {}; \
+                 remove it first or edit it manually",
+                existing.name
+            )));
         }
         if server.id.trim().is_empty() {
             return Err(AppError::invalid(
@@ -678,19 +721,30 @@ pub async fn import_workspace(
                 conversation.id
             )));
         }
+        if let Some(existing) = existing_conversations
+            .iter()
+            .find(|item| item.id == conversation.id)
+            && existing.server_id != conversation.server_id
+        {
+            return Err(AppError::invalid(format!(
+                "workspace would move existing conversation {} to another server",
+                conversation.id
+            )));
+        }
     }
 
     let servers = import
         .servers
         .iter()
         .map(|server| {
+            let existing = existing_servers.iter().find(|item| item.id == server.id);
             let mut server = server.clone();
             server.has_nick_password = false;
             server.has_server_password = false;
-            server.proxy_id = None;
-            // A workspace file must not make the app read an arbitrary local
-            // certificate/key or connect anywhere on its own.
-            server.client_cert_path = None;
+            // Preserve an existing server's proxy and client cert so importing
+            // never silently drops Tor/SOCKS routing; strip them for new servers.
+            server.proxy_id = existing.and_then(|item| item.proxy_id.clone());
+            server.client_cert_path = existing.and_then(|item| item.client_cert_path.clone());
             server.auto_connect = false;
             server
         })
