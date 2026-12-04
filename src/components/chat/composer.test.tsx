@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "@/services/api";
 import { Composer } from "@/components/chat/composer";
 import { useChatStore } from "@/stores/chat-store";
 import { useComposerStore } from "@/stores/composer-store";
@@ -23,6 +24,11 @@ const conversation: Conversation = {
   providerId: null,
   contextEnabled: false,
 };
+
+vi.mock("@/services/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/api")>()),
+  translateDraft: vi.fn(),
+}));
 
 const sendMessage = vi.fn().mockResolvedValue(true);
 
@@ -70,5 +76,55 @@ describe("Composer IME handling", () => {
     unmount();
     render(<Composer conversation={conversation} />);
     expect(textbox().value).toBe("half-written");
+  });
+});
+
+describe("Composer translation preview", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  const result = (text: string) => ({
+    text,
+    detectedSourceLang: "zh",
+    providerId: "p",
+    providerName: "Test",
+    model: null,
+    latencyMs: 1,
+  });
+
+  it("drops a stale preview result that arrives after a newer request", async () => {
+    const first = deferred<ReturnType<typeof result>>();
+    const second = deferred<ReturnType<typeof result>>();
+    const translate = vi.mocked(api.translateDraft);
+    translate.mockReset();
+    translate
+      .mockReturnValueOnce(first.promise as never)
+      .mockReturnValueOnce(second.promise as never);
+
+    render(<Composer conversation={conversation} />);
+    const input = textbox();
+    fireEvent.change(input, { target: { value: "你好 hello" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+    // Switching the send language closes the preview; Enter asks again.
+    fireEvent.change(screen.getByLabelText("发送语言"), { target: { value: "ja" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+    expect(translate).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      second.resolve(result("second"));
+      await second.promise;
+    });
+    await act(async () => {
+      first.resolve(result("first"));
+      await first.promise;
+    });
+
+    const translated = screen.getByLabelText("可编辑的译文") as HTMLTextAreaElement;
+    expect(translated.value).toBe("second");
   });
 });

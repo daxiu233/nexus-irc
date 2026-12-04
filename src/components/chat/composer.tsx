@@ -88,6 +88,17 @@ export function Composer({ conversation }: ComposerProps) {
   const composingRef = useRef(false);
   const pendingCaretRef = useRef<number | null>(null);
   const insertionIdRef = useRef<number | null>(null);
+  // Monotonic id of the latest translation preview request. Results from an
+  // older request (re-translate clicked twice, language switched, preview
+  // closed, composer unmounted) are dropped instead of overwriting state.
+  const previewRequestRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      previewRequestRef.current += 1;
+    },
+    [],
+  );
 
   const slashQuery = getSlashCommandQuery(text, caret);
   const commandMatches = useMemo(
@@ -154,6 +165,7 @@ export function Composer({ conversation }: ComposerProps) {
   }, [clearComposerInsertion, conversation.id, insertion]);
 
   const closePreview = useCallback(() => {
+    previewRequestRef.current += 1;
     setPreviewOpen(false);
     setPreview(null);
     setPreviewError(null);
@@ -168,6 +180,7 @@ export function Composer({ conversation }: ComposerProps) {
       return;
     }
 
+    const requestId = ++previewRequestRef.current;
     setPreviewSource(source);
     setPreviewOpen(true);
     setPreviewLoading(true);
@@ -182,12 +195,14 @@ export function Composer({ conversation }: ComposerProps) {
         targetLang,
         providerId: defaultProvider?.id ?? null,
       });
+      if (requestId !== previewRequestRef.current) return;
       setPreview(result);
       setTranslatedText(result.text);
     } catch (error) {
+      if (requestId !== previewRequestRef.current) return;
       setPreviewError(errorMessage(error));
     } finally {
-      setPreviewLoading(false);
+      if (requestId === previewRequestRef.current) setPreviewLoading(false);
     }
   }, [defaultProvider?.id, pushToast, targetLang, text]);
 
