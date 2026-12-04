@@ -173,10 +173,22 @@ mod tests {
     fn never_auto_translates_own_or_services_messages() {
         let target = LanguageTag::new("zh-CN");
         let text = "This is a complete English sentence.";
-        assert!(should_auto_translate(&chat_message("alice", false, text), &target));
-        assert!(!should_auto_translate(&chat_message("me", true, text), &target));
-        assert!(!should_auto_translate(&chat_message("NickServ", false, text), &target));
-        assert!(!should_auto_translate(&chat_message("chanserv", false, text), &target));
+        assert!(should_auto_translate(
+            &chat_message("alice", false, text),
+            &target
+        ));
+        assert!(!should_auto_translate(
+            &chat_message("me", true, text),
+            &target
+        ));
+        assert!(!should_auto_translate(
+            &chat_message("NickServ", false, text),
+            &target
+        ));
+        assert!(!should_auto_translate(
+            &chat_message("chanserv", false, text),
+            &target
+        ));
         assert!(is_service_nick("MemoServ"));
         assert!(!is_service_nick("serv"));
         assert!(!is_service_nick("alice"));
@@ -200,7 +212,10 @@ mod tests {
             redact_service_command("set password s3cret").as_deref(),
             Some("SET PASSWORD ********")
         );
-        assert_eq!(redact_service_command("GHOST nick pw").as_deref(), Some("GHOST ********"));
+        assert_eq!(
+            redact_service_command("GHOST nick pw").as_deref(),
+            Some("GHOST ********")
+        );
         assert_eq!(redact_service_command("INFO alice"), None);
         assert_eq!(redact_service_command("SET EMAIL a@b.c"), None);
         assert_eq!(redact_service_command("IDENTIFY"), None);
