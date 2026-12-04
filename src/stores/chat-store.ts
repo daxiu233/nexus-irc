@@ -2,7 +2,7 @@ import { create } from "zustand";
 import * as api from "@/services/api";
 import { useAppStore } from "@/stores/app-store";
 import { useComposerStore } from "@/stores/composer-store";
-import { mergeMessageSegments } from "@/lib/message-segments";
+import { mergeMessageSegments, parseSegmentMsgid } from "@/lib/message-segments";
 import { parseSlashCommand } from "@/lib/commands";
 import { ircLower, isMentioned } from "@/lib/irc";
 
@@ -115,6 +115,45 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 
 function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
+}
+
+/**
+ * Message ids per message array, built lazily and handed forward to the next
+ * array on append, so dedupe and lookups are O(1) instead of scanning a long
+ * history on every incoming line.
+ */
+const messageIdIndex = new WeakMap<Message[], Set<string>>();
+
+function idsOf(messages: Message[]): Set<string> {
+  let ids = messageIdIndex.get(messages);
+  if (!ids) {
+    ids = new Set(messages.map((message) => message.id));
+    messageIdIndex.set(messages, ids);
+  }
+  return ids;
+}
+
+/**
+ * Append one message, merging segments only at the tail: the existing list
+ * is already merged, so only a trailing run of the same segment id can change.
+ */
+export function appendToMessages(existing: Message[], message: Message): Message[] {
+  const ids = idsOf(existing);
+  const segment = parseSegmentMsgid(message.serverMsgid);
+  let start = existing.length;
+  if (segment) {
+    while (
+      start > 0 &&
+      parseSegmentMsgid(existing[start - 1]!.serverMsgid)?.id === segment.id
+    ) {
+      start -= 1;
+    }
+  }
+  const tail = mergeMessageSegments([...existing.slice(start), message]);
+  const next = start === existing.length ? [...existing, ...tail] : [...existing.slice(0, start), ...tail];
+  ids.add(message.id);
+  messageIdIndex.set(next, ids);
+  return next;
 }
 
 function makeConversation(serverId: string, name: string): Conversation {
@@ -892,7 +931,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     if (!message.conversationId) return;
     set((state) => {
       const existing = state.messagesByConversation[message.conversationId!] ?? [];
-      if (existing.some((entry) => entry.id === message.id)) return state;
+      if (idsOf(existing).has(message.id)) return state;
 
       const server = state.servers.find(
         (entry) => entry.config.id === message.serverId,
@@ -958,7 +997,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return {
         messagesByConversation: {
           ...state.messagesByConversation,
-          [message.conversationId!]: mergeMessageSegments([...existing, message]),
+          [message.conversationId!]: appendToMessages(existing, message),
         },
         conversations,
         servers,

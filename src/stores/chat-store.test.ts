@@ -179,3 +179,21 @@ describe("chat store focus read", () => {
     hasFocus.mockRestore();
   });
 });
+
+describe("chat store message performance paths", () => {
+  it("dedupes appended messages and merges segments only at the tail", () => {
+    useChatStore.setState({ conversations: [makeConversation("target", 0)] });
+    const append = useChatStore.getState().appendMessage;
+    append(makeMessage("m1", "target", 1));
+    append(makeMessage("m1", "target", 1));
+    append({ ...makeMessage("s1", "target", 2), content: "hel", serverMsgid: "nexus-seg:x:0:2" });
+    append({ ...makeMessage("s2", "target", 3), content: "lo", serverMsgid: "nexus-seg:x:1:2" });
+    append(makeMessage("m2", "target", 4));
+    const messages = useChatStore.getState().messagesByConversation.target;
+    expect(messages.map((message) => message.id)).toEqual(["m1", "s1", "m2"]);
+    expect(messages[1]!.content).toBe("hello");
+    // A segment absorbed into the merged line is still recognised as a duplicate.
+    append({ ...makeMessage("s2", "target", 3), content: "lo", serverMsgid: "nexus-seg:x:1:2" });
+    expect(useChatStore.getState().messagesByConversation.target).toHaveLength(3);
+  });
+});
