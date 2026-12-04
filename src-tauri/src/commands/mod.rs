@@ -99,19 +99,44 @@ pub async fn update_server(
     if server.id.trim().is_empty() {
         return Err(AppError::invalid("server id is required"));
     }
-    state.storage.save_server(&server).await
+    let previous = state.storage.get_server(&server.id).await?;
+    let saved = state.storage.save_server(&server).await?;
+    // A running session keeps its old config otherwise (review #24).
+    if let Some(previous) = previous {
+        if let Err(error) = state
+            .irc
+            .apply_updated_config(&previous, saved.clone())
+            .await
+        {
+            tracing::warn!(%error, server_id = %saved.id, "failed to apply server config");
+        }
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
 pub async fn delete_server(state: State<'_, AppState>, server_id: String) -> AppResult<()> {
     let _ = state.irc.disconnect(&server_id).await;
-    for kind in ["server_password", "nick_password", "sasl_password"] {
-        let _ = state
-            .credentials
-            .delete(&format!("server/{server_id}/{kind}"))
-            .await;
+    // Every key this server may own: the default names, the legacy
+    // `server/{id}/sasl` key, and any custom key its refs point to.
+    let mut keys: HashSet<String> = ["server_password", "nick_password", "sasl_password", "sasl"]
+        .iter()
+        .map(|kind| format!("server/{server_id}/{kind}"))
+        .collect();
+    if let Ok(refs) = state.storage.server_secret_refs(&server_id).await {
+        keys.extend(
+            [refs.server_password, refs.nick_password, refs.sasl_password]
+                .into_iter()
+                .flatten(),
+        );
     }
-    state.storage.delete_server(&server_id).await
+    state.storage.delete_server(&server_id).await?;
+    for key in keys {
+        if let Err(error) = state.credentials.delete(&key).await {
+            tracing::debug!(%error, "failed to delete server secret");
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -378,12 +403,26 @@ pub async fn set_provider_secret(
     state: State<'_, AppState>,
     input: ProviderSecretInput,
 ) -> AppResult<()> {
+    // Refuse before touching the keychain, so an unknown id leaves no orphan.
+    if state
+        .storage
+        .get_provider(&input.provider_id)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::not_found("provider not found"));
+    }
     let key = format!("provider/{}/api_key", input.provider_id);
     state.credentials.set(&key, &input.secret).await?;
-    state
+    if let Err(error) = state
         .storage
         .set_provider_secret_ref(&input.provider_id, Some(&key))
-        .await?;
+        .await
+    {
+        // Provider deleted in the meantime: do not leave the secret behind.
+        let _ = state.credentials.delete(&key).await;
+        return Err(error);
+    }
     state.translation.invalidate_providers();
     Ok(())
 }

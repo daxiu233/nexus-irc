@@ -28,7 +28,7 @@ export function SendRateSettings() {
     try {
       const updated = await api.updateServer({ ...server.config, sendIntervalMs });
       useChatStore.getState().updateServerConfig(updated);
-      pushToast("发送速率已保存，重新连接后生效", "success");
+      pushToast("发送速率已保存，已连接的网络会自动重连", "success");
     } catch (error) {
       pushToast(errorMessage(error), "error");
     }

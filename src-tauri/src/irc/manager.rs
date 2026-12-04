@@ -131,6 +131,40 @@ impl IrcManager {
         Ok(Arc::new(ProxyConnector::new(record.config, password)))
     }
 
+    /// Applies an edited server config to a running session: when anything the
+    /// connection depends on changed, the session is restarted with the new
+    /// config (`connect` alone returns early while already connected).
+    /// Returns whether a reconnect happened.
+    pub async fn apply_updated_config(
+        &self,
+        previous: &ServerConfig,
+        updated: ServerConfig,
+    ) -> AppResult<bool> {
+        if !requires_reconnect(previous, &updated) {
+            return Ok(false);
+        }
+        let running = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&updated.id)
+            .is_some_and(|session| {
+                matches!(
+                    session.snapshot().state,
+                    ConnectionState::Connecting
+                        | ConnectionState::Authenticating
+                        | ConnectionState::Connected
+                        | ConnectionState::Reconnecting
+                )
+            });
+        if !running {
+            return Ok(false);
+        }
+        self.disconnect(&updated.id).await?;
+        self.connect(updated).await?;
+        Ok(true)
+    }
+
     pub async fn disconnect(&self, server_id: &str) -> AppResult<()> {
         let handle = self
             .sessions
@@ -194,6 +228,19 @@ impl IrcManager {
             .cloned()
             .ok_or_else(|| AppError::not_found(format!("IRC server {server_id} is not connected")))
     }
+}
+
+/// Whether a config edit affects the live connection. The display name and
+/// the auto-connect flag do not; every other field (address, TLS, identity,
+/// auth, proxy, flood control, and any field added later) does.
+fn requires_reconnect(previous: &ServerConfig, updated: &ServerConfig) -> bool {
+    let comparable = |config: &ServerConfig| {
+        let mut config = config.clone();
+        config.name = String::new();
+        config.auto_connect = false;
+        serde_json::to_value(config).ok()
+    };
+    comparable(previous) != comparable(updated)
 }
 
 fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
@@ -1068,6 +1115,21 @@ mod tests {
         manager.disconnect("test-server").await.expect("disconnect");
         proxy_task.abort();
         mock_task.abort();
+    }
+
+    #[test]
+    fn only_connection_relevant_edits_require_a_reconnect() {
+        let base = test_config(6667);
+        let mut renamed = base.clone();
+        renamed.name = "Renamed".to_string();
+        renamed.auto_connect = !base.auto_connect;
+        assert!(!requires_reconnect(&base, &renamed));
+        let mut new_nick = base.clone();
+        new_nick.nick = "someone_else".to_string();
+        assert!(requires_reconnect(&base, &new_nick));
+        let mut slower = base.clone();
+        slower.send_interval_ms = 5_000;
+        assert!(requires_reconnect(&base, &slower));
     }
 
     #[tokio::test]
