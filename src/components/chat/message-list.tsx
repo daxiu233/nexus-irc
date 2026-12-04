@@ -38,6 +38,7 @@ export function MessageList({
   const previousConversation = useRef(conversation.id);
   const [showJump, setShowJump] = useState(false);
   const [showUnreadJump, setShowUnreadJump] = useState(false);
+  const [nearTop, setNearTop] = useState(false);
   const scrollFrame = useRef<number | null>(null);
 
   const hasMore = useChatStore(
@@ -124,6 +125,8 @@ export function MessageList({
 
     const frame = window.requestAnimationFrame(() => {
       if (stickToBottom.current || conversationChanged) scrollToBottom();
+      // Content may not fill the viewport yet: refresh overlay state.
+      updateScrollStateRef.current();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [conversation.id, items.length, scrollToBottom]);
@@ -207,6 +210,7 @@ export function MessageList({
     const bottom = distance < 90;
     stickToBottom.current = bottom;
     setShowJump(distance > 220);
+    setNearTop(element.scrollTop < 160);
     const unreadOffset =
       unreadIndex >= 0
         ? (virtualizer.getOffsetForIndex(unreadIndex, "start")?.[0] ?? null)
@@ -219,6 +223,9 @@ export function MessageList({
       void loadOlder();
     }
   }, [hasMore, loadOlder, loadingOlder, searchQuery, unreadIndex, virtualizer]);
+
+  const updateScrollStateRef = useRef(updateScrollState);
+  updateScrollStateRef.current = updateScrollState;
 
   const handleScroll = () => {
     if (scrollFrame.current !== null) return;
@@ -250,22 +257,6 @@ export function MessageList({
         aria-label={`${conversation.name} 的消息`}
         tabIndex={0}
       >
-        {hasMore ? (
-          <div className="sticky top-0 z-10 flex justify-center py-2">
-            <button
-              type="button"
-              className="ui-text-button h-6 bg-[var(--bg-elevated)] px-2.5 text-[10.5px] shadow-sm"
-              disabled={loadingOlder}
-              onClick={() => void loadOlder()}
-            >
-              {loadingOlder ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : null}
-              {loadingOlder ? "正在加载…" : "加载更早消息"}
-            </button>
-          </div>
-        ) : null}
-
         <div
           ref={contentRef}
           style={{
@@ -338,6 +329,25 @@ export function MessageList({
           </div>
         ) : null}
       </div>
+
+      {/* Floating overlay outside the scroll container: a sticky element
+          inside it added ~40px before the virtual rows that the virtualizer
+          did not know about, offsetting scrollToIndex and the unread jump. */}
+      {hasMore && (nearTop || loadingOlder) ? (
+        <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center">
+          <button
+            type="button"
+            className="ui-text-button pointer-events-auto h-6 bg-[var(--bg-elevated)] px-2.5 text-[10.5px] shadow-sm"
+            disabled={loadingOlder}
+            onClick={() => void loadOlder()}
+          >
+            {loadingOlder ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : null}
+            {loadingOlder ? "正在加载…" : "加载更早消息"}
+          </button>
+        </div>
+      ) : null}
 
       {showUnreadJump || showJump ? (
         <div className="absolute bottom-4 right-5 z-20 flex flex-col items-end gap-2">
