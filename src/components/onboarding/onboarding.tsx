@@ -223,6 +223,7 @@ export function Onboarding() {
         autoConnect: false,
         clientCertPath: null,
         proxyId: null,
+        sendIntervalMs: 2000,
       };
 
       const saved = await api.createServer(config);

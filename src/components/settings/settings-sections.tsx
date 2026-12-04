@@ -24,6 +24,7 @@ import {
 } from "@/components/settings/settings-controls";
 import { Switch } from "@/components/ui/switch";
 import { ProxySettings } from "@/components/settings/proxy-settings";
+import { SendRateSettings } from "@/components/settings/send-rate-settings";
 import { ShortcutSettings } from "@/components/settings/shortcut-settings";
 import { importWorkspace } from "@/services/api";
 import { displayModeLabel, languageLabel } from "@/lib/provider";
@@ -392,6 +393,8 @@ export function NetworksSettings() {
           control={<span className="text-[10px] text-[var(--text-tertiary)]">已启用</span>}
         />
       </SettingsGroup>
+
+      <SendRateSettings />
 
       <ProxySettings />
     </div>

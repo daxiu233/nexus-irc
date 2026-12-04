@@ -60,6 +60,7 @@ function serverConfig(
     autoConnect,
     clientCertPath: null,
     proxyId: null,
+    sendIntervalMs: 2000,
   };
 }
 

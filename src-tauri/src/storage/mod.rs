@@ -257,7 +257,7 @@ impl Storage {
                 id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
                 username, realname, auth_method, sasl_account, sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
-                client_cert_path, proxy_id
+                client_cert_path, proxy_id, send_interval_ms
             FROM servers
             ORDER BY name COLLATE NOCASE, id
             "#,
@@ -274,7 +274,7 @@ impl Storage {
                 id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
                 username, realname, auth_method, sasl_account, sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
-                client_cert_path, proxy_id
+                client_cert_path, proxy_id, send_interval_ms
             FROM servers
             WHERE id = ?
             "#,
@@ -1455,6 +1455,11 @@ fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
         auto_connect: row.try_get::<i64, _>("auto_connect")? != 0,
         client_cert_path: row.try_get("client_cert_path")?,
         proxy_id: row.try_get("proxy_id")?,
+        send_interval_ms: crate::models::clamp_send_interval_ms(
+            row.try_get::<i64, _>("send_interval_ms")?
+                .try_into()
+                .unwrap_or(0),
+        ),
     })
 }
 
@@ -1785,6 +1790,7 @@ mod tests {
             auto_connect: true,
             client_cert_path: None,
             proxy_id: None,
+            send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
         }
     }
 

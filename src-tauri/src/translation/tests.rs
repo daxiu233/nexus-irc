@@ -712,6 +712,7 @@ fn sample_server() -> ServerConfig {
         auto_connect: false,
         client_cert_path: None,
         proxy_id: None,
+        send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
     }
 }
 

@@ -258,29 +258,30 @@ struct PendingEcho {
     sent_at: Instant,
 }
 
-/// Outbound flood control, modelled on irssi's defaults (5 lines at once,
-/// then one line every ~2 s). The previous 2 lines/s sustained rate tripped
-/// Excess Flood on Libera/OFTC when pasting long text.
+/// Outbound flood control, modelled on irssi's defaults: a burst of 5 lines,
+/// then one line per `ServerConfig::send_interval_ms` (2 s by default; a
+/// faster sustained rate trips Excess Flood on Libera/OFTC when pasting).
 const RATE_BURST: f64 = 5.0;
-const RATE_LINES_PER_SEC: f64 = 0.5;
 
 struct RateLimiter {
     tokens: f64,
     last: Instant,
+    lines_per_sec: f64,
 }
 
 impl RateLimiter {
-    fn new() -> Self {
+    fn new(interval: Duration) -> Self {
         Self {
             tokens: RATE_BURST,
             last: Instant::now(),
+            lines_per_sec: 1.0 / interval.as_secs_f64().max(0.001),
         }
     }
 
     fn refill(&mut self, now: Instant) {
         let elapsed = now.duration_since(self.last).as_secs_f64();
         if elapsed > 0.0 {
-            self.tokens = (self.tokens + elapsed * RATE_LINES_PER_SEC).min(RATE_BURST);
+            self.tokens = (self.tokens + elapsed * self.lines_per_sec).min(RATE_BURST);
             self.last = now;
         }
     }
@@ -300,7 +301,7 @@ impl RateLimiter {
         if self.tokens >= 1.0 {
             now
         } else {
-            now + Duration::from_secs_f64((1.0 - self.tokens) / RATE_LINES_PER_SEC)
+            now + Duration::from_secs_f64((1.0 - self.tokens) / self.lines_per_sec)
         }
     }
 }
@@ -377,7 +378,7 @@ struct ConnectionCtx {
 }
 
 impl ConnectionCtx {
-    fn new(nick: String, secrets: Secrets) -> Self {
+    fn new(nick: String, secrets: Secrets, send_interval: Duration) -> Self {
         Self {
             isupport: Isupport::default(),
             cap: CapNegotiator::default(),
@@ -397,7 +398,7 @@ impl ConnectionCtx {
             ping_at: Instant::now() + PING_INTERVAL,
             awaiting_pong_since: None,
             out_queue: VecDeque::new(),
-            rate: RateLimiter::new(),
+            rate: RateLimiter::new(send_interval),
             pending_echoes: VecDeque::new(),
             seen_msgids: HashSet::new(),
             seen_msgid_order: VecDeque::new(),
@@ -779,7 +780,13 @@ impl SessionRuntime {
             }
         });
 
-        let mut ctx = ConnectionCtx::new(self.config.nick.clone(), secrets);
+        let mut ctx = ConnectionCtx::new(
+            self.config.nick.clone(),
+            secrets,
+            Duration::from_millis(u64::from(crate::models::clamp_send_interval_ms(
+                self.config.send_interval_ms,
+            ))),
+        );
         let outcome = self
             .connection_loop(&mut ctx, &mut sink, &mut line_rx, commands, stop)
             .await;
@@ -2974,14 +2981,20 @@ mod tests {
 
     #[test]
     fn fallback_nick_keeps_long_nicks_within_their_length() {
-        assert_eq!(fallback_nick("averylongnick", 0).as_deref(), Some("averylongnic_"));
-        assert_eq!(fallback_nick("averylongnick", 7).as_deref(), Some("averylongnic7"));
+        assert_eq!(
+            fallback_nick("averylongnick", 0).as_deref(),
+            Some("averylongnic_")
+        );
+        assert_eq!(
+            fallback_nick("averylongnick", 7).as_deref(),
+            Some("averylongnic7")
+        );
         assert_eq!(fallback_nick("ninechars", 15).as_deref(), Some("ninecha15"));
     }
 
     #[test]
     fn rate_limiter_allows_burst_then_one_line_every_two_seconds() {
-        let mut rate = RateLimiter::new();
+        let mut rate = RateLimiter::new(Duration::from_secs(2));
         let start = rate.last;
         for _ in 0..5 {
             assert!(rate.try_take(start));
@@ -2990,6 +3003,21 @@ mod tests {
         assert_eq!(rate.next_available(start), start + Duration::from_secs(2));
         assert!(!rate.try_take(start + Duration::from_millis(1500)));
         assert!(rate.try_take(start + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn rate_limiter_follows_the_configured_interval() {
+        let mut rate = RateLimiter::new(Duration::from_millis(500));
+        let start = rate.last;
+        for _ in 0..5 {
+            assert!(rate.try_take(start));
+        }
+        assert!(!rate.try_take(start));
+        assert_eq!(
+            rate.next_available(start),
+            start + Duration::from_millis(500)
+        );
+        assert!(rate.try_take(start + Duration::from_millis(500)));
     }
 
     #[test]

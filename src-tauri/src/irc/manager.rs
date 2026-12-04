@@ -236,6 +236,7 @@ fn normalize_config(config: &mut ServerConfig) -> AppResult<()> {
     if config.realname.contains(['\r', '\n', '\0']) {
         return Err(AppError::invalid("real name contains an invalid character"));
     }
+    config.send_interval_ms = crate::models::clamp_send_interval_ms(config.send_interval_ms);
 
     Ok(())
 }
@@ -291,6 +292,7 @@ mod tests {
             auto_connect: true,
             client_cert_path: None,
             proxy_id: None,
+            send_interval_ms: crate::models::DEFAULT_SEND_INTERVAL_MS,
         }
     }
 
