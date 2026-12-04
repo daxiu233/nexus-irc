@@ -802,8 +802,10 @@ export function Onboarding() {
         <footer className="flex h-[62px] flex-none items-center border-t border-[var(--border-subtle)] px-8">
           <button
             type="button"
-            className="ui-text-button"
+            className={safeStep === 0 ? "ui-text-button invisible" : "ui-text-button"}
             data-variant="ghost"
+            aria-hidden={safeStep === 0 || undefined}
+            tabIndex={safeStep === 0 ? -1 : undefined}
             disabled={safeStep === 0 || finishing}
             onClick={() => setStep(Math.max(0, safeStep - 1))}
           >
