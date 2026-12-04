@@ -1,9 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Search, UserRound, X } from "lucide-react";
+import { BadgeCheck, Search, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
-import { cn } from "@/lib/cn";
 import { memberRole } from "@/lib/irc";
 import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -208,12 +207,13 @@ function MemberRow({ member, onOpen }: { member: Member; onOpen: () => void }) {
     >
       <span className="relative">
         <Avatar nick={member.nick} size="sm" className="rounded-full" />
-        <span
-          className={cn(
-            "absolute -bottom-px -right-px h-[6px] w-[6px] rounded-full ring-2 ring-[var(--bg-sidebar)]",
-            member.away ? "bg-[var(--orange-bright)]" : "bg-[var(--green-bright)]",
-          )}
-        />
+        {/* Only away is known (away-notify); "online" is not, so no green dot. */}
+        {member.away ? (
+          <span
+            className="absolute -bottom-px -right-px h-[6px] w-[6px] rounded-full bg-[var(--orange-bright)] ring-2 ring-[var(--bg-sidebar)]"
+            aria-label="离开"
+          />
+        ) : null}
       </span>
       <span className="min-w-0 flex-1 truncate text-[13px]">
         {member.prefix ? (
@@ -224,12 +224,14 @@ function MemberRow({ member, onOpen }: { member: Member; onOpen: () => void }) {
         {member.nick}
       </span>
       {member.account ? (
-        <span className="max-w-[80px] truncate text-[11px] text-[var(--text-quaternary)]">
-          {member.account}
+        <span
+          className="flex max-w-[90px] items-center gap-0.5 truncate text-[11px] text-[var(--text-tertiary)]"
+          title={`已认证账号：${member.account}`}
+        >
+          <BadgeCheck className="h-3 w-3 shrink-0 text-[var(--accent)]" aria-label="已认证" />
+          <span className="truncate">{member.account}</span>
         </span>
-      ) : (
-        <UserRound className="h-3 w-3 text-[var(--text-quaternary)]" />
-      )}
+      ) : null}
     </button>
   );
 }

@@ -217,8 +217,8 @@ function ChannelRow({
       >
         {conversation.kind === "dm" ? (
           <span className="relative shrink-0">
+            {/* No presence dot: IRC does not tell us whether the peer is online. */}
             <Avatar nick={conversation.name} size="xs" className="rounded-full" />
-            <span className="absolute -bottom-px -right-px h-[5px] w-[5px] rounded-full bg-[var(--green-bright)] ring-[1.5px] ring-[var(--bg-sidebar)]" />
           </span>
         ) : (
           <Hash
