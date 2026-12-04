@@ -1,4 +1,5 @@
 use bytes::BytesMut;
+use encoding_rs::Encoding;
 use std::io;
 use tokio_util::codec::{Decoder, Encoder};
 
@@ -6,13 +7,44 @@ pub const MAX_INBOUND_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_OUTBOUND_LINE_BYTES: usize = 512;
 pub const LINE_ENDING: &[u8] = b"\r\n";
 
-#[derive(Debug, Default)]
-pub struct IrcLineCodec;
+const SUPPORTED_ENCODINGS: &str = "UTF-8, ISO-8859-1, Windows-1252, GBK, Shift_JIS, EUC-KR, Big5";
+
+#[derive(Debug)]
+pub struct IrcLineCodec {
+    encoding: &'static Encoding,
+}
 
 impl IrcLineCodec {
-    pub fn new() -> Self {
-        Self
+    pub fn new(label: &str) -> io::Result<Self> {
+        Ok(Self {
+            encoding: encoding_for_label(label)?,
+        })
     }
+}
+
+pub(crate) fn encoding_for_label(label: &str) -> io::Result<&'static Encoding> {
+    let label = label.trim();
+    let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| {
+        invalid_data(format!(
+            "unsupported IRC encoding {label:?}; supported encodings: {SUPPORTED_ENCODINGS}"
+        ))
+    })?;
+    let supported = [
+        encoding_rs::UTF_8,
+        encoding_rs::WINDOWS_1252,
+        encoding_rs::GBK,
+        encoding_rs::SHIFT_JIS,
+        encoding_rs::EUC_KR,
+        encoding_rs::BIG5,
+    ]
+    .into_iter()
+    .any(|candidate| std::ptr::eq(candidate, encoding));
+    if !supported {
+        return Err(invalid_data(format!(
+            "unsupported IRC encoding {label:?}; supported encodings: {SUPPORTED_ENCODINGS}"
+        )));
+    }
+    Ok(encoding)
 }
 
 fn invalid_data(message: impl Into<String>) -> io::Error {
@@ -37,9 +69,16 @@ impl Decoder for IrcLineCodec {
                 frame.truncate(frame.len() - 1);
             }
 
-            return String::from_utf8(frame.to_vec())
-                .map(Some)
-                .map_err(|error| invalid_data(format!("inbound IRC line is not UTF-8: {error}")));
+            if std::ptr::eq(self.encoding, encoding_rs::UTF_8) {
+                return std::str::from_utf8(&frame)
+                    .map(|line| Some(line.to_string()))
+                    .map_err(|error| {
+                        invalid_data(format!("inbound IRC line is not valid UTF-8: {error}"))
+                    });
+            }
+
+            let (line, _) = self.encoding.decode_without_bom_handling(&frame);
+            return Ok(Some(line.into_owned()));
         }
 
         if src.len() > MAX_INBOUND_LINE_BYTES {
@@ -60,7 +99,15 @@ impl Encoder<String> for IrcLineCodec {
             return Err(invalid_data("outbound IRC line contains a line break"));
         }
 
-        let total_len = line.len() + LINE_ENDING.len();
+        let (encoded, _, had_errors) = self.encoding.encode(&line);
+        if had_errors {
+            return Err(invalid_data(format!(
+                "outbound IRC line contains characters not representable in {}",
+                self.encoding.name()
+            )));
+        }
+
+        let total_len = encoded.len() + LINE_ENDING.len();
         if total_len > MAX_OUTBOUND_LINE_BYTES {
             return Err(invalid_data(format!(
                 "outbound IRC line is {total_len} bytes; limit is {MAX_OUTBOUND_LINE_BYTES}"
@@ -68,7 +115,7 @@ impl Encoder<String> for IrcLineCodec {
         }
 
         dst.reserve(total_len);
-        dst.extend_from_slice(line.as_bytes());
+        dst.extend_from_slice(encoded.as_ref());
         dst.extend_from_slice(LINE_ENDING);
         Ok(())
     }
@@ -78,14 +125,22 @@ impl Encoder<String> for IrcLineCodec {
 mod tests {
     use super::*;
 
+    fn decode_with(label: &str, input: &[u8]) -> Result<Option<String>, io::Error> {
+        IrcLineCodec::new(label)?.decode(&mut BytesMut::from(input))
+    }
+
     fn decode(input: &[u8]) -> Result<Option<String>, io::Error> {
-        IrcLineCodec::new().decode(&mut BytesMut::from(input))
+        decode_with("utf-8", input)
+    }
+
+    fn encode_with(label: &str, line: &str) -> Result<Vec<u8>, io::Error> {
+        let mut output = BytesMut::new();
+        IrcLineCodec::new(label)?.encode(line.to_string(), &mut output)?;
+        Ok(output.to_vec())
     }
 
     fn encode(line: &str) -> Result<Vec<u8>, io::Error> {
-        let mut output = BytesMut::new();
-        IrcLineCodec::new().encode(line.to_string(), &mut output)?;
-        Ok(output.to_vec())
+        encode_with("utf-8", line)
     }
 
     #[test]
@@ -131,6 +186,68 @@ mod tests {
     }
 
     #[test]
+    fn decodes_and_encodes_latin1() {
+        assert_eq!(
+            decode_with("iso-8859-1", b"PRIVMSG #test :caf\xe9\r\n")
+                .unwrap()
+                .as_deref(),
+            Some("PRIVMSG #test :café")
+        );
+        assert_eq!(
+            encode_with("windows-1252", "PRIVMSG #test :café").unwrap(),
+            b"PRIVMSG #test :caf\xe9\r\n"
+        );
+    }
+
+    #[test]
+    fn decodes_and_encodes_gbk() {
+        assert_eq!(
+            decode_with("GBK", b"PRIVMSG #test :\xc4\xe3\xba\xc3\r\n")
+                .unwrap()
+                .as_deref(),
+            Some("PRIVMSG #test :你好")
+        );
+        assert_eq!(
+            encode_with("GBK", "PRIVMSG #test :你好").unwrap(),
+            b"PRIVMSG #test :\xc4\xe3\xba\xc3\r\n"
+        );
+    }
+
+    #[test]
+    fn legacy_decoding_replaces_invalid_sequences() {
+        let decoded = decode_with("shift_jis", &[0x81, b' ', b'\n'])
+            .unwrap()
+            .expect("line");
+        assert!(decoded.contains('\u{fffd}'), "{decoded:?}");
+    }
+
+    #[test]
+    fn rejects_unknown_or_unsupported_encodings() {
+        assert!(IrcLineCodec::new("not-a-charset").is_err());
+        assert!(IrcLineCodec::new("UTF-16LE").is_err());
+    }
+
+    #[test]
+    fn supports_required_encoding_labels() {
+        for label in [
+            "UTF-8",
+            "ISO-8859-1",
+            "Windows-1252",
+            "GBK",
+            "Shift_JIS",
+            "EUC-KR",
+            "Big5",
+        ] {
+            assert!(IrcLineCodec::new(label).is_ok(), "{label}");
+        }
+    }
+
+    #[test]
+    fn rejects_unrepresentable_outbound_characters() {
+        assert!(encode_with("GBK", "PRIVMSG #test :😀").is_err());
+    }
+
+    #[test]
     fn encodes_with_crlf() {
         assert_eq!(encode("PING :ok").unwrap(), b"PING :ok\r\n");
     }
@@ -146,5 +263,17 @@ mod tests {
     fn accepts_maximum_outbound_line() {
         let line = "x".repeat(MAX_OUTBOUND_LINE_BYTES - 2);
         assert_eq!(encode(&line).unwrap().len(), MAX_OUTBOUND_LINE_BYTES);
+    }
+
+    #[test]
+    fn enforces_outbound_limit_after_encoding() {
+        let prefix = "PRIVMSG #x :";
+        let payload_bytes = MAX_OUTBOUND_LINE_BYTES - LINE_ENDING.len() - prefix.len();
+        let line = format!("{prefix}{}", "你".repeat(payload_bytes / 2));
+        assert_eq!(
+            encode_with("GBK", &line).unwrap().len(),
+            MAX_OUTBOUND_LINE_BYTES
+        );
+        assert!(encode_with("GBK", &format!("{line}你")).is_err());
     }
 }

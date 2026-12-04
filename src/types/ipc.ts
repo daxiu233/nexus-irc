@@ -91,6 +91,14 @@ export interface ServerConfig {
   autoConnect: boolean;
   clientCertPath: string | null;
   proxyId: string | null;
+  autoJoinChannels: string[];
+  encoding: string;
+}
+
+export interface ConnectionTestResult {
+  latencyMs: number;
+  tls: boolean;
+  proxy: boolean;
 }
 
 export interface ConnectionStatus {

@@ -42,6 +42,7 @@ pub fn run() {
             commands::set_proxy_secret,
             commands::connect_server,
             commands::disconnect_server,
+            commands::test_server_connection,
             commands::get_statuses,
             commands::join_channel,
             commands::part_channel,

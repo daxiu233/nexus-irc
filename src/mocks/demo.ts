@@ -60,6 +60,8 @@ function serverConfig(
     autoConnect,
     clientCertPath: null,
     proxyId: null,
+    autoJoinChannels: id === "libera" ? ["#rust", "#linux"] : ["#debian"],
+    encoding: "UTF-8",
   };
 }
 

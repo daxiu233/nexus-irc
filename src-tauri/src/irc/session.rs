@@ -454,42 +454,47 @@ impl SessionRuntime {
     }
 
     async fn load_persisted_state(&mut self) {
-        let conversations = match self.persistence.load_conversations(&self.config.id).await {
-            Ok(conversations) => conversations,
+        match self.persistence.load_conversations(&self.config.id).await {
+            Ok(conversations) => {
+                for conversation in conversations {
+                    match conversation.kind {
+                        ConversationKind::Channel => {
+                            self.channel_index
+                                .insert(conversation.name_key.clone(), conversation.id.clone());
+                            if conversation.is_joined {
+                                self.joined_channels.insert(
+                                    conversation.name_key.clone(),
+                                    conversation.name.clone(),
+                                );
+                            }
+                            match self.persistence.load_members(&conversation.id).await {
+                                Ok(members) if !members.is_empty() => {
+                                    self.members.insert(
+                                        conversation.id.clone(),
+                                        MemberList::from_members(members),
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    tracing::debug!(%error, conversation_id = %conversation.id, "failed to load members");
+                                }
+                            }
+                        }
+                        ConversationKind::Dm => {
+                            self.dm_index
+                                .insert(conversation.name_key.clone(), conversation.id.clone());
+                        }
+                    }
+                    self.conversations
+                        .insert(conversation.id.clone(), conversation);
+                }
+            }
             Err(error) => {
                 tracing::warn!(%error, server_id = %self.config.id, "failed to load IRC conversations");
-                return;
             }
-        };
-
-        for conversation in conversations {
-            match conversation.kind {
-                ConversationKind::Channel => {
-                    self.channel_index
-                        .insert(conversation.name_key.clone(), conversation.id.clone());
-                    if conversation.is_joined {
-                        self.joined_channels
-                            .insert(conversation.name_key.clone(), conversation.name.clone());
-                    }
-                    match self.persistence.load_members(&conversation.id).await {
-                        Ok(members) if !members.is_empty() => {
-                            self.members
-                                .insert(conversation.id.clone(), MemberList::from_members(members));
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::debug!(%error, conversation_id = %conversation.id, "failed to load members");
-                        }
-                    }
-                }
-                ConversationKind::Dm => {
-                    self.dm_index
-                        .insert(conversation.name_key.clone(), conversation.id.clone());
-                }
-            }
-            self.conversations
-                .insert(conversation.id.clone(), conversation);
         }
+
+        merge_auto_join_channels(&mut self.joined_channels, &self.config.auto_join_channels);
     }
 
     async fn run(
@@ -638,7 +643,16 @@ impl SessionRuntime {
         commands: &mut mpsc::Receiver<SessionCommand>,
         stop: &mut watch::Receiver<bool>,
     ) -> ConnectionOutcome {
-        let framed = Framed::new(stream, IrcLineCodec::new());
+        let codec = match IrcLineCodec::new(&self.config.encoding) {
+            Ok(codec) => codec,
+            Err(error) => {
+                return ConnectionOutcome::Fatal(format!(
+                    "invalid IRC encoding {:?}: {error}",
+                    self.config.encoding
+                ));
+            }
+        };
+        let framed = Framed::new(stream, codec);
         let (mut sink, mut stream) = framed.split();
         let (line_tx, mut line_rx) = mpsc::channel(OUT_QUEUE_CAPACITY);
         let reader = tokio::spawn(async move {
@@ -2637,6 +2651,30 @@ fn strip_status_prefix<'a>(isupport: &Isupport, target: &'a str) -> &'a str {
     }
 }
 
+fn merge_auto_join_channels(
+    joined_channels: &mut HashMap<String, String>,
+    configured_channels: &[String],
+) {
+    let normalize = |channel: &str| Isupport::default().normalize_name(channel);
+    let mut seen = joined_channels
+        .values()
+        .map(|channel| normalize(channel))
+        .collect::<HashSet<_>>();
+    for channel in configured_channels {
+        let channel = channel.trim();
+        if channel.is_empty() {
+            continue;
+        }
+        let key = normalize(channel);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        joined_channels
+            .entry(key)
+            .or_insert_with(|| channel.to_string());
+    }
+}
+
 fn validate_outbound_line(line: &str) -> AppResult<()> {
     if line.is_empty() {
         return Err(AppError::invalid("IRC line is empty"));
@@ -2654,4 +2692,27 @@ fn validate_outbound_line(line: &str) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_join_channels_merge_case_insensitively_and_ignore_blanks() {
+        let mut joined = HashMap::from([("#rust".to_string(), "#Rust".to_string())]);
+        merge_auto_join_channels(
+            &mut joined,
+            &[
+                "#RUST".to_string(),
+                " #Python ".to_string(),
+                "   ".to_string(),
+                "#python".to_string(),
+            ],
+        );
+
+        assert_eq!(joined.len(), 2);
+        assert_eq!(joined.get("#rust").map(String::as_str), Some("#Rust"));
+        assert_eq!(joined.get("#python").map(String::as_str), Some("#Python"));
+    }
 }

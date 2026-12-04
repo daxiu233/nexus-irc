@@ -348,6 +348,12 @@ export function NetworksSettings() {
                     <span>{server.config.tls ? "TLS" : "明文"}</span>
                     <span>昵称 {server.config.nick}</span>
                     <span>{authLabel(server.config.authMethod)}</span>
+                    <span>编码 {server.config.encoding}</span>
+                    {server.config.autoJoinChannels.length > 0 ? (
+                      <span>
+                        {server.config.autoJoinChannels.length} 个自动加入频道
+                      </span>
+                    ) : null}
                     {server.config.autoConnect ? <span>自动连接</span> : null}
                   </div>
                   {server.status.message ? (
