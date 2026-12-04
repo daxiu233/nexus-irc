@@ -3,6 +3,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useChatStore } from "@/stores/chat-store";
 import { hasModKey, matchesShortcut } from "@/lib/shortcuts";
 import { isImeComposing } from "@/lib/composer";
+import { quickSwitchTargets } from "@/lib/quick-switch";
 
 export function useGlobalShortcuts(): void {
   useEffect(() => {
@@ -78,10 +79,12 @@ export function useGlobalShortcuts(): void {
       }
 
       if (hasModKey(event) && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
-        const favorites = chat.conversations
-          .filter((conversation) => conversation.isFavorite)
-          .sort((first, second) => first.sortOrder - second.sortOrder);
-        const target = favorites[Number(event.key) - 1];
+        const targets = quickSwitchTargets(
+          chat.servers,
+          chat.conversations,
+          chat.activeServerId,
+        );
+        const target = targets[Number(event.key) - 1];
         if (target) {
           event.preventDefault();
           void chat.selectConversation(target.id);
