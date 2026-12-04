@@ -184,13 +184,19 @@ export function MessageList({
     restoreAnchor.current = null;
   }, [conversation.id]);
 
+  // Jump to the newest hit when the query changes, but not on every new
+  // message while searching (that kept yanking the view back).
+  const itemCountRef = useRef(items.length);
+  itemCountRef.current = items.length;
   useEffect(() => {
-    if (!searchQuery.trim() || items.length === 0) return;
+    if (!searchQuery.trim()) return;
     const frame = window.requestAnimationFrame(() => {
-      virtualizer.scrollToIndex(0, { align: "start" });
+      const last = itemCountRef.current - 1;
+      if (last < 0) return;
+      virtualizer.scrollToIndex(last, { align: "end" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [items.length, searchQuery]);
+  }, [searchQuery, virtualizer]);
 
   // Only booleans go into state, and at most once per frame: storing the raw
   // scrollTop re-rendered the whole list on every scroll event.
