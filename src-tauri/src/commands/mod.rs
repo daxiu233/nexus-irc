@@ -586,26 +586,38 @@ pub async fn import_workspace(
         }
     }
 
-    let mut server_count = 0;
-    for server in &import.servers {
-        let mut server = server.clone();
-        server.has_nick_password = false;
-        server.has_server_password = false;
-        server.proxy_id = None;
-        // A workspace file must not make the app read an arbitrary local
-        // certificate/key or connect anywhere on its own.
-        server.client_cert_path = None;
-        server.auto_connect = false;
-        state.storage.save_server(&server).await?;
-        server_count += 1;
-    }
-    let mut conversation_count = 0;
-    for conversation in &import.conversations {
-        let mut conversation = conversation.clone();
-        conversation.provider_id = None;
-        state.storage.save_conversation(&conversation).await?;
-        conversation_count += 1;
-    }
+    let servers = import
+        .servers
+        .iter()
+        .map(|server| {
+            let mut server = server.clone();
+            server.has_nick_password = false;
+            server.has_server_password = false;
+            server.proxy_id = None;
+            // A workspace file must not make the app read an arbitrary local
+            // certificate/key or connect anywhere on its own.
+            server.client_cert_path = None;
+            server.auto_connect = false;
+            server
+        })
+        .collect::<Vec<_>>();
+    let conversations = import
+        .conversations
+        .iter()
+        .map(|conversation| {
+            let mut conversation = conversation.clone();
+            conversation.provider_id = None;
+            conversation
+        })
+        .collect::<Vec<_>>();
+    // One transaction: a failure half-way (e.g. a UNIQUE conflict) must not
+    // leave a partially imported workspace behind.
+    state
+        .storage
+        .import_workspace(&servers, &conversations)
+        .await?;
+    let server_count = servers.len();
+    let conversation_count = conversations.len();
 
     Ok(ImportSummary {
         servers: server_count,

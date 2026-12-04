@@ -286,102 +286,8 @@ impl Storage {
     }
 
     pub async fn save_server(&self, server: &ServerConfig) -> AppResult<ServerConfig> {
-        if server.id.trim().is_empty() {
-            return Err(AppError::invalid("server id is required"));
-        }
-        if server.host.trim().is_empty() {
-            return Err(AppError::invalid("server host is required"));
-        }
-        if server.nick.trim().is_empty() {
-            return Err(AppError::invalid("server nick is required"));
-        }
-
-        let existing = self
-            .server_secret_refs_optional(&server.id)
-            .await?
-            .unwrap_or_default();
-        let nick_password_ref = existing.nick_password.or_else(|| {
-            server
-                .has_nick_password
-                .then(|| format!("server/{}/nick_password", server.id))
-        });
-        let server_password_ref = existing.server_password.or_else(|| {
-            server
-                .has_server_password
-                .then(|| format!("server/{}/server_password", server.id))
-        });
-        let sasl_password_ref = existing.sasl_password;
-
-        let now = now_ms();
-        let alt_nicks = serde_json::to_string(&server.alt_nicks)?;
-        let tls_mode = if server.tls { "tls" } else { "none" };
-        sqlx::query(
-            r#"
-            INSERT INTO servers (
-                id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
-                username, realname, auth_method, sasl_account, sasl_mechanism,
-                sasl_password_secret_ref, nick_password_secret_ref,
-                server_password_secret_ref, client_cert_path, proxy_id, auto_connect,
-                reconnect_policy_json, created_at, updated_at
-            )
-            VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?
-            )
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                host = excluded.host,
-                port = excluded.port,
-                tls_mode = excluded.tls_mode,
-                tls_server_name = excluded.tls_server_name,
-                nick = excluded.nick,
-                alt_nicks_json = excluded.alt_nicks_json,
-                username = excluded.username,
-                realname = excluded.realname,
-                auth_method = excluded.auth_method,
-                sasl_account = excluded.sasl_account,
-                sasl_mechanism = excluded.sasl_mechanism,
-                sasl_password_secret_ref = coalesce(
-                    servers.sasl_password_secret_ref,
-                    excluded.sasl_password_secret_ref
-                ),
-                nick_password_secret_ref = coalesce(
-                    servers.nick_password_secret_ref,
-                    excluded.nick_password_secret_ref
-                ),
-                server_password_secret_ref = coalesce(
-                    servers.server_password_secret_ref,
-                    excluded.server_password_secret_ref
-                ),
-                client_cert_path = excluded.client_cert_path,
-                proxy_id = excluded.proxy_id,
-                auto_connect = excluded.auto_connect,
-                updated_at = excluded.updated_at
-            "#,
-        )
-        .bind(&server.id)
-        .bind(&server.name)
-        .bind(&server.host)
-        .bind(i64::from(server.port))
-        .bind(tls_mode)
-        .bind(&server.tls_server_name)
-        .bind(&server.nick)
-        .bind(alt_nicks)
-        .bind(&server.username)
-        .bind(&server.realname)
-        .bind(auth_method_str(server.auth_method))
-        .bind(&server.sasl_account)
-        .bind(&server.sasl_mechanism)
-        .bind(sasl_password_ref)
-        .bind(nick_password_ref)
-        .bind(server_password_ref)
-        .bind(&server.client_cert_path)
-        .bind(&server.proxy_id)
-        .bind(i64::from(server.auto_connect))
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-
+        validate_server(server)?;
+        upsert_server(&self.pool, server).await?;
         self.get_server(&server.id)
             .await?
             .ok_or_else(|| AppError::internal("server disappeared after save"))
@@ -598,60 +504,36 @@ impl Storage {
     }
 
     pub async fn save_conversation(&self, conversation: &Conversation) -> AppResult<Conversation> {
-        if conversation.id.trim().is_empty() {
-            return Err(AppError::invalid("conversation id is required"));
-        }
-        if conversation.server_id.trim().is_empty() {
-            return Err(AppError::invalid("conversation server id is required"));
-        }
-        let now = now_ms();
-        sqlx::query(
-            r#"
-            INSERT INTO conversations (
-                id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
-                sort_order, translation_enabled, target_lang, display_mode, provider_id,
-                context_enabled, created_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                server_id = excluded.server_id,
-                kind = excluded.kind,
-                name = excluded.name,
-                name_key = excluded.name_key,
-                topic = excluded.topic,
-                is_joined = excluded.is_joined,
-                is_favorite = excluded.is_favorite,
-                sort_order = excluded.sort_order,
-                translation_enabled = excluded.translation_enabled,
-                target_lang = excluded.target_lang,
-                display_mode = excluded.display_mode,
-                provider_id = excluded.provider_id,
-                context_enabled = excluded.context_enabled,
-                updated_at = excluded.updated_at
-            "#,
-        )
-        .bind(&conversation.id)
-        .bind(&conversation.server_id)
-        .bind(conversation_kind_str(conversation.kind))
-        .bind(&conversation.name)
-        .bind(&conversation.name_key)
-        .bind(&conversation.topic)
-        .bind(i64::from(conversation.is_joined))
-        .bind(i64::from(conversation.is_favorite))
-        .bind(conversation.sort_order)
-        .bind(i64::from(conversation.translation_enabled))
-        .bind(&conversation.target_lang)
-        .bind(display_mode_str(conversation.display_mode))
-        .bind(&conversation.provider_id)
-        .bind(i64::from(conversation.context_enabled))
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-
+        validate_conversation(conversation)?;
+        upsert_conversation(&self.pool, conversation).await?;
         self.get_conversation(&conversation.id)
             .await?
             .ok_or_else(|| AppError::internal("conversation disappeared after save"))
+    }
+
+    /// Writes an imported workspace in one transaction: either every server
+    /// and conversation lands, or (on any error, e.g. a UNIQUE conflict
+    /// half-way through) nothing does.
+    pub async fn import_workspace(
+        &self,
+        servers: &[ServerConfig],
+        conversations: &[Conversation],
+    ) -> AppResult<()> {
+        for server in servers {
+            validate_server(server)?;
+        }
+        for conversation in conversations {
+            validate_conversation(conversation)?;
+        }
+        let mut tx = self.pool.begin().await?;
+        for server in servers {
+            upsert_server(&mut *tx, server).await?;
+        }
+        for conversation in conversations {
+            upsert_conversation(&mut *tx, conversation).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Upserts a conversation from the IRC session, touching only the fields
@@ -1428,6 +1310,176 @@ pub fn capabilities_for_kind(kind: ProviderKind) -> ProviderCapabilities {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MessageScope<'a> {
+    Conversation(&'a str),
+    ServerBuffer(&'a str),
+}
+
+fn validate_server(server: &ServerConfig) -> AppResult<()> {
+    if server.id.trim().is_empty() {
+        return Err(AppError::invalid("server id is required"));
+    }
+    if server.host.trim().is_empty() {
+        return Err(AppError::invalid("server host is required"));
+    }
+    if server.nick.trim().is_empty() {
+        return Err(AppError::invalid("server nick is required"));
+    }
+    Ok(())
+}
+
+async fn upsert_server<'c, E>(executor: E, server: &ServerConfig) -> AppResult<()>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
+    // Existing secret refs always win (coalesce in the upsert), so only the
+    // default refs for a new row are computed here.
+    let nick_password_ref = server
+        .has_nick_password
+        .then(|| format!("server/{}/nick_password", server.id));
+    let server_password_ref = server
+        .has_server_password
+        .then(|| format!("server/{}/server_password", server.id));
+    let sasl_password_ref: Option<String> = None;
+
+    let now = now_ms();
+    let alt_nicks = serde_json::to_string(&server.alt_nicks)?;
+    let tls_mode = if server.tls { "tls" } else { "none" };
+    sqlx::query(
+        r#"
+        INSERT INTO servers (
+            id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
+            username, realname, auth_method, sasl_account, sasl_mechanism,
+            sasl_password_secret_ref, nick_password_secret_ref,
+            server_password_secret_ref, client_cert_path, proxy_id, auto_connect,
+            send_interval_ms, reconnect_policy_json, created_at, updated_at
+        )
+        VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?
+        )
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            host = excluded.host,
+            port = excluded.port,
+            tls_mode = excluded.tls_mode,
+            tls_server_name = excluded.tls_server_name,
+            nick = excluded.nick,
+            alt_nicks_json = excluded.alt_nicks_json,
+            username = excluded.username,
+            realname = excluded.realname,
+            auth_method = excluded.auth_method,
+            sasl_account = excluded.sasl_account,
+            sasl_mechanism = excluded.sasl_mechanism,
+            sasl_password_secret_ref = coalesce(
+                servers.sasl_password_secret_ref,
+                excluded.sasl_password_secret_ref
+            ),
+            nick_password_secret_ref = coalesce(
+                servers.nick_password_secret_ref,
+                excluded.nick_password_secret_ref
+            ),
+            server_password_secret_ref = coalesce(
+                servers.server_password_secret_ref,
+                excluded.server_password_secret_ref
+            ),
+            client_cert_path = excluded.client_cert_path,
+            proxy_id = excluded.proxy_id,
+            auto_connect = excluded.auto_connect,
+            send_interval_ms = excluded.send_interval_ms,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(&server.id)
+    .bind(&server.name)
+    .bind(&server.host)
+    .bind(i64::from(server.port))
+    .bind(tls_mode)
+    .bind(&server.tls_server_name)
+    .bind(&server.nick)
+    .bind(alt_nicks)
+    .bind(&server.username)
+    .bind(&server.realname)
+    .bind(auth_method_str(server.auth_method))
+    .bind(&server.sasl_account)
+    .bind(&server.sasl_mechanism)
+    .bind(sasl_password_ref)
+    .bind(nick_password_ref)
+    .bind(server_password_ref)
+    .bind(&server.client_cert_path)
+    .bind(&server.proxy_id)
+    .bind(i64::from(server.auto_connect))
+    .bind(i64::from(crate::models::clamp_send_interval_ms(
+        server.send_interval_ms,
+    )))
+    .bind(now)
+    .bind(now)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+fn validate_conversation(conversation: &Conversation) -> AppResult<()> {
+    if conversation.id.trim().is_empty() {
+        return Err(AppError::invalid("conversation id is required"));
+    }
+    if conversation.server_id.trim().is_empty() {
+        return Err(AppError::invalid("conversation server id is required"));
+    }
+    Ok(())
+}
+
+async fn upsert_conversation<'c, E>(executor: E, conversation: &Conversation) -> AppResult<()>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
+    let now = now_ms();
+    sqlx::query(
+        r#"
+        INSERT INTO conversations (
+            id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
+            sort_order, translation_enabled, target_lang, display_mode, provider_id,
+            context_enabled, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            server_id = excluded.server_id,
+            kind = excluded.kind,
+            name = excluded.name,
+            name_key = excluded.name_key,
+            topic = excluded.topic,
+            is_joined = excluded.is_joined,
+            is_favorite = excluded.is_favorite,
+            sort_order = excluded.sort_order,
+            translation_enabled = excluded.translation_enabled,
+            target_lang = excluded.target_lang,
+            display_mode = excluded.display_mode,
+            provider_id = excluded.provider_id,
+            context_enabled = excluded.context_enabled,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(&conversation.id)
+    .bind(&conversation.server_id)
+    .bind(conversation_kind_str(conversation.kind))
+    .bind(&conversation.name)
+    .bind(&conversation.name_key)
+    .bind(&conversation.topic)
+    .bind(i64::from(conversation.is_joined))
+    .bind(i64::from(conversation.is_favorite))
+    .bind(conversation.sort_order)
+    .bind(i64::from(conversation.translation_enabled))
+    .bind(&conversation.target_lang)
+    .bind(display_mode_str(conversation.display_mode))
+    .bind(&conversation.provider_id)
+    .bind(i64::from(conversation.context_enabled))
+    .bind(now)
+    .bind(now)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
     let alt_nicks_json: String = row.try_get("alt_nicks_json")?;
     let alt_nicks: Vec<String> = serde_json::from_str(&alt_nicks_json)?;
@@ -2138,7 +2190,10 @@ mod tests {
         assert_eq!(cursor_page.messages.len(), 1);
         assert_eq!(cursor_page.messages[0].id, "message-1");
 
-        let english = storage.search_messages_in("hello", None, 10).await.expect("search");
+        let english = storage
+            .search_messages_in("hello", None, 10)
+            .await
+            .expect("search");
         assert_eq!(english.len(), 2);
         let chinese = storage
             .search_messages_in("世界", None, 10)
