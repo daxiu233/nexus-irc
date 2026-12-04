@@ -187,9 +187,14 @@ function MessageBody({
       <div className="relative min-w-0">
         {original}
         {translation?.status === "success" && translation.content ? (
-          <div className="hover-translation">
-            <IrcText text={translation.content} />
-          </div>
+          <>
+            <div className="hover-translation" aria-hidden="true">
+              <IrcText text={translation.content} />
+            </div>
+            {/* The popover only shows on hover/focus; screen readers always
+                get the translation. */}
+            <span className="sr-only">译文：{translation.content}</span>
+          </>
         ) : null}
       </div>
     );
