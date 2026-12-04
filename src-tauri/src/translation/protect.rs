@@ -67,8 +67,16 @@ impl Protector {
         let mut cursor = 0;
         for (start, end) in spans {
             if start > cursor {
-                output.push_str(&text[cursor..start]);
+                let Some(prefix) = text.get(cursor..start) else {
+                    tracing::debug!(cursor, start, "non-char-boundary slice in protect_inner");
+                    return text.to_string();
+                };
+                output.push_str(prefix);
             }
+            let Some(segment) = text.get(start..end) else {
+                tracing::debug!(start, end, "non-char-boundary segment in protect_inner");
+                return text.to_string();
+            };
             let placeholder = format!(
                 "{}{}{}",
                 PLACEHOLDER_PREFIX, self.next_index, PLACEHOLDER_SUFFIX
@@ -76,13 +84,17 @@ impl Protector {
             self.next_index += 1;
             if remember {
                 self.replacements
-                    .push((placeholder.clone(), text[start..end].to_string()));
+                    .push((placeholder.clone(), segment.to_string()));
             }
             output.push_str(&placeholder);
             cursor = end;
         }
         if cursor < text.len() {
-            output.push_str(&text[cursor..]);
+            let Some(tail) = text.get(cursor..) else {
+                tracing::debug!(cursor, "non-char-boundary tail in protect_inner");
+                return text.to_string();
+            };
+            output.push_str(tail);
         }
         output
     }

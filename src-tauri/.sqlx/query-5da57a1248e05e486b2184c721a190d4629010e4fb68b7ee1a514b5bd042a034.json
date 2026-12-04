@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO translation_cache (\n                cache_key, provider_id, source_text, source_lang, target_lang,\n                model, translated_text, created_at, expires_at\n            )\n            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\n            ON CONFLICT(cache_key) DO UPDATE SET\n                source_text = excluded.source_text,\n                source_lang = excluded.source_lang,\n                target_lang = excluded.target_lang,\n                provider_id = excluded.provider_id,\n                model = excluded.model,\n                translated_text = excluded.translated_text,\n                expires_at = excluded.expires_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "5da57a1248e05e486b2184c721a190d4629010e4fb68b7ee1a514b5bd042a034"
+}

@@ -8,35 +8,20 @@ import { announcementFor, useAnnouncer } from "@/services/announcer";
 import type {
   ConnectionStatus,
   Conversation,
-  Member,
+  MembersDeltaEventPayload,
+  MembersEventPayload,
   Message,
   ProviderHealth,
-  TranslationView,
+  StatusEventPayload,
+  TranslationEventPayload,
 } from "@/types/ipc";
 
-interface StatusEvent {
-  serverId: string;
-  status?: ConnectionStatus;
+type LegacyStatusEvent = StatusEventPayload & {
+  serverId?: string;
   state?: ConnectionStatus["state"];
   error?: string | null;
   since?: number;
-}
-
-interface TranslationEvent {
-  messageId: string;
-  translation: TranslationView;
-}
-
-interface MembersEvent {
-  conversationId: string;
-  members: Member[];
-}
-
-interface MembersDeltaEvent {
-  conversationId: string;
-  upserted: Member[];
-  removed: string[];
-}
+};
 
 type Registration = () => Promise<UnlistenFn>;
 
@@ -104,13 +89,18 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
   try {
     disposeListeners = await registerAll([
       () =>
-        listen<StatusEvent>("irc://status", ({ payload }) =>
+        listen<LegacyStatusEvent>("irc://status", ({ payload }) =>
           run(() => {
+            if (payload.status) {
+              useChatStore.getState().updateConnection(payload.status);
+              return;
+            }
+            const serverId = payload.serverId ?? "";
             const current = useChatStore
               .getState()
-              .servers.find((server) => server.config.id === payload.serverId);
-            const status: ConnectionStatus = payload.status ?? {
-              serverId: payload.serverId,
+              .servers.find((server) => server.config.id === serverId);
+            const status: ConnectionStatus = {
+              serverId,
               state: payload.state ?? current?.status.state ?? "disconnected",
               message: payload.error ?? null,
               since: payload.since ?? Date.now(),
@@ -131,7 +121,7 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
           }),
         ),
       () =>
-        listen<TranslationEvent>("irc://message-translation", ({ payload }) =>
+        listen<TranslationEventPayload>("irc://message-translation", ({ payload }) =>
           run(() => {
             useChatStore
               .getState()
@@ -143,7 +133,7 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
           run(() => useChatStore.getState().upsertConversation(payload)),
         ),
       () =>
-        listen<MembersEvent>("irc://members", ({ payload }) =>
+        listen<MembersEventPayload>("irc://members", ({ payload }) =>
           run(() =>
             useChatStore
               .getState()
@@ -151,7 +141,7 @@ export async function subscribeToBackendEvents(): Promise<() => void> {
           ),
         ),
       () =>
-        listen<MembersDeltaEvent>("irc://members-delta", ({ payload }) =>
+        listen<MembersDeltaEventPayload>("irc://members-delta", ({ payload }) =>
           run(() =>
             useChatStore
               .getState()

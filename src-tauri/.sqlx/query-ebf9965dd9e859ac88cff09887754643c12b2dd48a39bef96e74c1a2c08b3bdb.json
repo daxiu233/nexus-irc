@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO messages (\n                id, server_id, conversation_id, sender_nick, sender_user, sender_host,\n                kind, content, raw_line, tags_json, server_timestamp, received_at,\n                server_msgid, reply_to_id, is_own, is_deleted\n            )\n            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, 0)\n            ON CONFLICT(id) DO UPDATE SET\n                server_id = excluded.server_id,\n                conversation_id = excluded.conversation_id,\n                sender_nick = excluded.sender_nick,\n                sender_user = excluded.sender_user,\n                sender_host = excluded.sender_host,\n                kind = excluded.kind,\n                content = excluded.content,\n                raw_line = coalesce(excluded.raw_line, messages.raw_line),\n                tags_json = coalesce(excluded.tags_json, messages.tags_json),\n                received_at = excluded.received_at,\n                server_msgid = coalesce(excluded.server_msgid, messages.server_msgid),\n                is_own = excluded.is_own\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "ebf9965dd9e859ac88cff09887754643c12b2dd48a39bef96e74c1a2c08b3bdb"
+}

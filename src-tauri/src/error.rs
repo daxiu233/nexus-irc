@@ -4,6 +4,7 @@ use std::fmt;
 pub type AppResult<T> = Result<T, AppError>;
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppError {
     pub code: String,

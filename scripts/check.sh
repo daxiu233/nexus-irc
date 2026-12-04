@@ -11,7 +11,7 @@ pnpm build
 (
   cd src-tauri
   cargo fmt --check
-  cargo check
-  cargo clippy --all-targets -- -D warnings
-  cargo test
+  SQLX_OFFLINE=true cargo check
+  SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings
+  SQLX_OFFLINE=true cargo test
 )

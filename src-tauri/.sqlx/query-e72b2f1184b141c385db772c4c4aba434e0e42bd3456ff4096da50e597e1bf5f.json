@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO conversations (\n            id, server_id, kind, name, name_key, topic, is_joined, is_favorite,\n            sort_order, translation_enabled, target_lang, display_mode, provider_id,\n            context_enabled, created_at, updated_at\n        )\n        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n        ON CONFLICT(id) DO UPDATE SET\n            server_id = excluded.server_id,\n            kind = excluded.kind,\n            name = excluded.name,\n            name_key = excluded.name_key,\n            topic = excluded.topic,\n            is_joined = excluded.is_joined,\n            is_favorite = excluded.is_favorite,\n            sort_order = excluded.sort_order,\n            translation_enabled = excluded.translation_enabled,\n            target_lang = excluded.target_lang,\n            display_mode = excluded.display_mode,\n            provider_id = excluded.provider_id,\n            context_enabled = excluded.context_enabled,\n            updated_at = excluded.updated_at\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 16
+    },
+    "nullable": []
+  },
+  "hash": "e72b2f1184b141c385db772c4c4aba434e0e42bd3456ff4096da50e597e1bf5f"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            DELETE FROM translation_cache\n            WHERE expires_at IS NOT NULL AND expires_at <= ?\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "38c55f7210b91ffc4a98bf1acac30d1bd0d2e591a260efa8a082a0357a1e04c3"
+}

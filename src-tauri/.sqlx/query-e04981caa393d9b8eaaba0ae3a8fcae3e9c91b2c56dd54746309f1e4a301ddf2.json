@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE servers SET nick_password_secret_ref = ?, updated_at = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e04981caa393d9b8eaaba0ae3a8fcae3e9c91b2c56dd54746309f1e4a301ddf2"
+}

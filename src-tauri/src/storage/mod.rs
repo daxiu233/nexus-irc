@@ -2,8 +2,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     AuthMethod, Conversation, ConversationKind, DisplayMode, Member, Message, MessageKind,
     MessagePage, Preferences, ProviderCapabilities, ProviderConfig, ProviderKind, ProxyConfig,
-    SearchHit, ServerConfig, TranslationStatus, TranslationView, default_encoding, now_ms,
-    validate_proxy_fields,
+    ProxyKind, SearchHit, ServerConfig, TranslationStatus, TranslationView, default_encoding,
+    now_ms, validate_proxy_fields,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -289,10 +289,11 @@ impl Storage {
     }
 
     pub async fn list_servers(&self) -> AppResult<Vec<ServerConfig>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query_as!(
+            ServerRow,
             r#"
             SELECT
-                id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
+                id AS "id!", name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
                 auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,
                 sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
@@ -303,14 +304,15 @@ impl Storage {
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(row_to_server).collect()
+        rows.into_iter().map(ServerRow::into_config).collect()
     }
 
     pub async fn get_server(&self, id: &str) -> AppResult<Option<ServerConfig>> {
-        let row = sqlx::query(
+        let row = sqlx::query_as!(
+            ServerRow,
             r#"
             SELECT
-                id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
+                id AS "id!", name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
                 auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,
                 sasl_mechanism,
                 nick_password_secret_ref, server_password_secret_ref, auto_connect,
@@ -318,11 +320,11 @@ impl Storage {
             FROM servers
             WHERE id = ?
             "#,
+            id,
         )
-        .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(row_to_server).transpose()
+        row.map(ServerRow::into_config).transpose()
     }
 
     pub async fn save_server(&self, server: &ServerConfig) -> AppResult<ServerConfig> {
@@ -334,24 +336,26 @@ impl Storage {
     }
 
     pub async fn delete_server(&self, id: &str) -> AppResult<()> {
-        sqlx::query("DELETE FROM servers WHERE id = ?")
-            .bind(id)
+        sqlx::query!("DELETE FROM servers WHERE id = ?", id)
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
     pub async fn list_proxies(&self) -> AppResult<Vec<ProxyConfig>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query_as!(
+            ProxyRow,
             r#"
-            SELECT id, kind, host, port, username, password_secret_ref, enabled
+            SELECT id AS "id!", kind, host, port, username, password_secret_ref, enabled
             FROM proxy_configs
             ORDER BY host COLLATE NOCASE, port, id
             "#,
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(row_to_proxy).collect()
+        rows.into_iter()
+            .map(|row| row.into_record().map(|record| record.config))
+            .collect()
     }
 
     pub async fn get_proxy(&self, id: &str) -> AppResult<Option<ProxyConfig>> {
@@ -359,24 +363,25 @@ impl Storage {
     }
 
     pub async fn get_proxy_record(&self, id: &str) -> AppResult<Option<ProxyRecord>> {
-        let row = sqlx::query(
+        let row = sqlx::query_as!(
+            ProxyRow,
             r#"
-            SELECT id, kind, host, port, username, password_secret_ref, enabled
+            SELECT id AS "id!", kind, host, port, username, password_secret_ref, enabled
             FROM proxy_configs
             WHERE id = ?
             "#,
+            id,
         )
-        .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(row_to_proxy_record).transpose()
+        row.map(ProxyRow::into_record).transpose()
     }
 
     pub async fn save_proxy(&self, proxy: &ProxyConfig) -> AppResult<ProxyConfig> {
         if proxy.id.trim().is_empty() {
             return Err(AppError::invalid("proxy id is required"));
         }
-        validate_proxy_fields(&proxy.kind, &proxy.host, proxy.port)?;
+        validate_proxy_fields(&proxy.host, proxy.port)?;
 
         let existing_secret_ref = self.proxy_secret_ref_optional(&proxy.id).await?;
         let password_secret_ref = existing_secret_ref.or_else(|| {
@@ -384,8 +389,12 @@ impl Storage {
                 .has_password
                 .then(|| format!("proxy/{}/password", proxy.id))
         });
+        let kind = proxy.kind.as_str();
+        let host = proxy.host.trim();
+        let port = i64::from(proxy.port);
+        let enabled = i64::from(proxy.enabled);
 
-        sqlx::query(
+        sqlx::query!(
             r#"
             INSERT INTO proxy_configs (
                 id, kind, host, port, username, password_secret_ref, enabled
@@ -402,14 +411,14 @@ impl Storage {
                 ),
                 enabled = excluded.enabled
             "#,
+            proxy.id,
+            kind,
+            host,
+            port,
+            proxy.username,
+            password_secret_ref,
+            enabled,
         )
-        .bind(&proxy.id)
-        .bind(proxy.kind.trim())
-        .bind(proxy.host.trim())
-        .bind(i64::from(proxy.port))
-        .bind(&proxy.username)
-        .bind(password_secret_ref)
-        .bind(i64::from(proxy.enabled))
         .execute(&self.pool)
         .await?;
 
@@ -419,8 +428,7 @@ impl Storage {
     }
 
     pub async fn delete_proxy(&self, id: &str) -> AppResult<()> {
-        sqlx::query("DELETE FROM proxy_configs WHERE id = ?")
-            .bind(id)
+        sqlx::query!("DELETE FROM proxy_configs WHERE id = ?", id)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -431,11 +439,13 @@ impl Storage {
         proxy_id: &str,
         secret_ref: Option<&str>,
     ) -> AppResult<()> {
-        let result = sqlx::query("UPDATE proxy_configs SET password_secret_ref = ? WHERE id = ?")
-            .bind(secret_ref)
-            .bind(proxy_id)
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query!(
+            "UPDATE proxy_configs SET password_secret_ref = ? WHERE id = ?",
+            secret_ref,
+            proxy_id
+        )
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("proxy not found"));
         }
@@ -443,11 +453,12 @@ impl Storage {
     }
 
     async fn proxy_secret_ref_optional(&self, id: &str) -> AppResult<Option<String>> {
-        let row: Option<Option<String>> =
-            sqlx::query_scalar("SELECT password_secret_ref FROM proxy_configs WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query_scalar!(
+            "SELECT password_secret_ref FROM proxy_configs WHERE id = ?",
+            id
+        )
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.flatten())
     }
 
@@ -463,23 +474,42 @@ impl Storage {
         field: &str,
         secret_ref: Option<&str>,
     ) -> AppResult<()> {
-        let column = match field {
-            "server_password" => "server_password_secret_ref",
-            "nick_password" => "nick_password_secret_ref",
-            "sasl_password" => "sasl_password_secret_ref",
+        let now = now_ms();
+        let result = match field {
+            "server_password" => sqlx::query!(
+                "UPDATE servers SET server_password_secret_ref = ?, updated_at = ? WHERE id = ?",
+                secret_ref,
+                now,
+                server_id,
+            )
+            .execute(&self.pool)
+            .await?,
+            "nick_password" => {
+                sqlx::query!(
+                    "UPDATE servers SET nick_password_secret_ref = ?, updated_at = ? WHERE id = ?",
+                    secret_ref,
+                    now,
+                    server_id,
+                )
+                .execute(&self.pool)
+                .await?
+            }
+            "sasl_password" => {
+                sqlx::query!(
+                    "UPDATE servers SET sasl_password_secret_ref = ?, updated_at = ? WHERE id = ?",
+                    secret_ref,
+                    now,
+                    server_id,
+                )
+                .execute(&self.pool)
+                .await?
+            }
             _ => {
                 return Err(AppError::invalid(
                     "field must be server_password, nick_password, or sasl_password",
                 ));
             }
         };
-        let statement = format!("UPDATE servers SET {column} = ?, updated_at = ? WHERE id = ?");
-        let result = sqlx::query(sqlx::AssertSqlSafe(statement))
-            .bind(secret_ref)
-            .bind(now_ms())
-            .bind(server_id)
-            .execute(&self.pool)
-            .await?;
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("server not found"));
         }
@@ -487,27 +517,21 @@ impl Storage {
     }
 
     async fn server_secret_refs_optional(&self, id: &str) -> AppResult<Option<ServerSecretRefs>> {
-        let row = sqlx::query(
+        let refs = sqlx::query_as!(
+            ServerSecretRefs,
             r#"
             SELECT
-                server_password_secret_ref,
-                nick_password_secret_ref,
-                sasl_password_secret_ref
+                server_password_secret_ref AS server_password,
+                nick_password_secret_ref AS nick_password,
+                sasl_password_secret_ref AS sasl_password
             FROM servers
             WHERE id = ?
             "#,
+            id,
         )
-        .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            Ok(ServerSecretRefs {
-                server_password: row.try_get("server_password_secret_ref")?,
-                nick_password: row.try_get("nick_password_secret_ref")?,
-                sasl_password: row.try_get("sasl_password_secret_ref")?,
-            })
-        })
-        .transpose()
+        Ok(refs)
     }
 
     pub async fn list_conversations(&self) -> AppResult<Vec<Conversation>> {
@@ -576,15 +600,15 @@ impl Storage {
     /// read marker only moves forward.
     pub async fn mark_conversation_read(&self, id: &str, read_at: Option<i64>) -> AppResult<()> {
         let read_at = read_at.unwrap_or_else(now_ms);
-        let result = sqlx::query(
+        let result = sqlx::query!(
             r#"
             UPDATE conversations
             SET last_read_at = max(coalesce(last_read_at, 0), ?)
             WHERE id = ?
             "#,
+            read_at,
+            id,
         )
-        .bind(read_at)
-        .bind(id)
         .execute(&self.pool)
         .await?;
         if result.rows_affected() == 0 {
@@ -598,13 +622,16 @@ impl Storage {
         id: &str,
         favorite: bool,
     ) -> AppResult<Conversation> {
-        let result =
-            sqlx::query("UPDATE conversations SET is_favorite = ?, updated_at = ? WHERE id = ?")
-                .bind(i64::from(favorite))
-                .bind(now_ms())
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
+        let favorite_flag = i64::from(favorite);
+        let now = now_ms();
+        let result = sqlx::query!(
+            "UPDATE conversations SET is_favorite = ?, updated_at = ? WHERE id = ?",
+            favorite_flag,
+            now,
+            id,
+        )
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("conversation not found"));
         }
@@ -616,20 +643,21 @@ impl Storage {
     /// Lightweight conversation lookup without unread/mention count queries,
     /// suitable for hot paths such as incoming message auto-translation.
     pub async fn get_conversation_light(&self, id: &str) -> AppResult<Option<Conversation>> {
-        let row = sqlx::query(
+        let row = sqlx::query_as!(
+            ConversationLightRow,
             r#"
             SELECT
-                c.id, c.server_id, c.kind, c.name, c.name_key, c.topic, c.is_joined,
+                c.id AS "id!", c.server_id, c.kind, c.name, c.name_key, c.topic, c.is_joined,
                 c.is_favorite, c.sort_order, c.translation_enabled, c.target_lang,
-                c.display_mode, c.provider_id, c.context_enabled, 0 AS unread_count
+                c.display_mode, c.provider_id, c.context_enabled
             FROM conversations c
             WHERE c.id = ?
             "#,
+            id,
         )
-        .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(row_to_conversation).transpose()
+        Ok(row.map(ConversationLightRow::into_conversation))
     }
 
     pub async fn get_conversation(&self, id: &str) -> AppResult<Option<Conversation>> {
@@ -708,7 +736,13 @@ impl Storage {
             return Err(AppError::invalid("conversation server id is required"));
         }
         let now = now_ms();
-        sqlx::query(
+        let kind = conversation_kind_str(conversation.kind);
+        let is_joined = i64::from(conversation.is_joined);
+        let is_favorite = i64::from(conversation.is_favorite);
+        let translation_enabled = i64::from(conversation.translation_enabled);
+        let display_mode = display_mode_str(conversation.display_mode);
+        let context_enabled = i64::from(conversation.context_enabled);
+        sqlx::query!(
             r#"
             INSERT INTO conversations (
                 id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
@@ -723,23 +757,23 @@ impl Storage {
                 is_joined = excluded.is_joined,
                 updated_at = excluded.updated_at
             "#,
+            conversation.id,
+            conversation.server_id,
+            kind,
+            conversation.name,
+            conversation.name_key,
+            conversation.topic,
+            is_joined,
+            is_favorite,
+            conversation.sort_order,
+            translation_enabled,
+            conversation.target_lang,
+            display_mode,
+            conversation.provider_id,
+            context_enabled,
+            now,
+            now,
         )
-        .bind(&conversation.id)
-        .bind(&conversation.server_id)
-        .bind(conversation_kind_str(conversation.kind))
-        .bind(&conversation.name)
-        .bind(&conversation.name_key)
-        .bind(&conversation.topic)
-        .bind(i64::from(conversation.is_joined))
-        .bind(i64::from(conversation.is_favorite))
-        .bind(conversation.sort_order)
-        .bind(i64::from(conversation.translation_enabled))
-        .bind(&conversation.target_lang)
-        .bind(display_mode_str(conversation.display_mode))
-        .bind(&conversation.provider_id)
-        .bind(i64::from(conversation.context_enabled))
-        .bind(now)
-        .bind(now)
         .execute(&self.pool)
         .await?;
 
@@ -763,7 +797,10 @@ impl Storage {
         ) {
             return Err(AppError::invalid("invalid display mode"));
         }
-        let result = sqlx::query(
+        let enabled_flag = i64::from(enabled);
+        let context_flag = i64::from(context_enabled);
+        let now = now_ms();
+        let result = sqlx::query!(
             r#"
             UPDATE conversations
             SET
@@ -775,14 +812,14 @@ impl Storage {
                 updated_at = ?
             WHERE id = ?
             "#,
+            enabled_flag,
+            target_lang,
+            display_mode,
+            provider_id,
+            context_flag,
+            now,
+            id,
         )
-        .bind(i64::from(enabled))
-        .bind(target_lang)
-        .bind(display_mode)
-        .bind(provider_id)
-        .bind(i64::from(context_enabled))
-        .bind(now_ms())
-        .bind(id)
         .execute(&self.pool)
         .await?;
         if result.rows_affected() == 0 {
@@ -799,14 +836,15 @@ impl Storage {
         let mut tx = self.pool.begin().await?;
         let now = now_ms();
         for (index, conversation_id) in ordered_ids.iter().enumerate() {
-            let result = sqlx::query(
+            let sort_order = index as i64;
+            let result = sqlx::query!(
                 "UPDATE conversations SET sort_order = ?, updated_at = ?
                  WHERE id = ? AND server_id = ?",
+                sort_order,
+                now,
+                conversation_id,
+                server_id,
             )
-            .bind(index as i64)
-            .bind(now)
-            .bind(conversation_id)
-            .bind(server_id)
             .execute(&mut *tx)
             .await?;
             if result.rows_affected() == 0 {
@@ -830,7 +868,9 @@ impl Storage {
             .raw_line
             .as_deref()
             .and_then(tags_json_from_raw_line);
-        sqlx::query(
+        let kind = message_kind_str(message.kind);
+        let is_own = i64::from(message.is_own);
+        sqlx::query!(
             r#"
             INSERT INTO messages (
                 id, server_id, conversation_id, sender_nick, sender_user, sender_host,
@@ -852,20 +892,20 @@ impl Storage {
                 server_msgid = coalesce(excluded.server_msgid, messages.server_msgid),
                 is_own = excluded.is_own
             "#,
+            message.id,
+            message.server_id,
+            message.conversation_id,
+            message.sender,
+            message.sender_user,
+            message.sender_host,
+            kind,
+            message.content,
+            message.raw_line,
+            tags_json,
+            message.timestamp,
+            message.server_msgid,
+            is_own,
         )
-        .bind(&message.id)
-        .bind(&message.server_id)
-        .bind(&message.conversation_id)
-        .bind(&message.sender)
-        .bind(&message.sender_user)
-        .bind(&message.sender_host)
-        .bind(message_kind_str(message.kind))
-        .bind(&message.content)
-        .bind(&message.raw_line)
-        .bind(tags_json)
-        .bind(message.timestamp)
-        .bind(&message.server_msgid)
-        .bind(i64::from(message.is_own))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1063,22 +1103,26 @@ impl Storage {
         message_id: &str,
         translation: &TranslationView,
     ) -> AppResult<()> {
-        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM messages WHERE id = ?")
-            .bind(message_id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let exists = sqlx::query_scalar!(
+            r#"SELECT 1 AS "exists!: i64" FROM messages WHERE id = ?"#,
+            message_id,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
         if exists.is_none() {
             return Err(AppError::not_found("message not found"));
         }
 
+        let id = uuid::Uuid::now_v7().to_string();
         let provider_id = translation.provider_id.as_deref();
         let provider_key = provider_id
             .or(translation.provider_name.as_deref())
             .unwrap_or("none");
         let target_lang = translation.target_lang.as_deref().unwrap_or("");
+        let status = translation_status_str(translation.status);
         let error = translation.error.as_deref().map(truncate);
         let now = now_ms();
-        sqlx::query(
+        sqlx::query!(
             r#"
             INSERT INTO translations (
                 id, message_id, provider_id, provider_key, provider_name_snapshot,
@@ -1098,49 +1142,47 @@ impl Storage {
                 next_retry_at = NULL,
                 updated_at = excluded.updated_at
             "#,
+            id,
+            message_id,
+            provider_id,
+            provider_key,
+            translation.provider_name,
+            translation.source_lang,
+            target_lang,
+            translation.content,
+            status,
+            error,
+            translation.model,
+            now,
+            now,
         )
-        .bind(uuid::Uuid::now_v7().to_string())
-        .bind(message_id)
-        .bind(provider_id)
-        .bind(provider_key)
-        .bind(&translation.provider_name)
-        .bind(&translation.source_lang)
-        .bind(target_lang)
-        .bind(&translation.content)
-        .bind(translation_status_str(translation.status))
-        .bind(error)
-        .bind(&translation.model)
-        .bind(now)
-        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
     pub async fn list_members(&self, conversation_id: &str) -> AppResult<Vec<Member>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query!(
             r#"
             SELECT nick, nick_key, prefix, account, away
             FROM conversation_members
             WHERE conversation_id = ?
             ORDER BY nick_key
             "#,
+            conversation_id,
         )
-        .bind(conversation_id)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                let away: Option<i64> = row.try_get("away")?;
-                Ok(Member {
-                    nick: row.try_get("nick")?,
-                    nick_key: row.try_get("nick_key")?,
-                    prefix: row.try_get("prefix")?,
-                    account: row.try_get("account")?,
-                    away: away.map(|value| value != 0),
-                })
+        Ok(rows
+            .into_iter()
+            .map(|row| Member {
+                nick: row.nick,
+                nick_key: row.nick_key,
+                prefix: row.prefix,
+                account: row.account,
+                away: row.away.map(|value| value != 0),
             })
-            .collect()
+            .collect())
     }
 
     pub async fn replace_members(
@@ -1149,26 +1191,30 @@ impl Storage {
         members: &[Member],
     ) -> AppResult<()> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM conversation_members WHERE conversation_id = ?")
-            .bind(conversation_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query!(
+            "DELETE FROM conversation_members WHERE conversation_id = ?",
+            conversation_id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let now = now_ms();
         for member in members {
-            sqlx::query(
+            let away = member.away.map(i64::from);
+            sqlx::query!(
                 r#"
                 INSERT INTO conversation_members (
                     conversation_id, nick, nick_key, prefix, account, away, last_seen
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 "#,
+                conversation_id,
+                member.nick,
+                member.nick_key,
+                member.prefix,
+                member.account,
+                away,
+                now,
             )
-            .bind(conversation_id)
-            .bind(&member.nick)
-            .bind(&member.nick_key)
-            .bind(&member.prefix)
-            .bind(&member.account)
-            .bind(member.away.map(i64::from))
-            .bind(now_ms())
             .execute(&mut *tx)
             .await?;
         }
@@ -1177,10 +1223,11 @@ impl Storage {
     }
 
     pub async fn list_providers(&self) -> AppResult<Vec<ProviderConfig>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query_as!(
+            ProviderRow,
             r#"
             SELECT
-                id, kind, name, base_url, model, enabled, is_default, is_fallback,
+                id AS "id!", kind, name, base_url, model, enabled, is_default, is_fallback,
                 config_json, secret_ref
             FROM translation_providers
             ORDER BY is_default DESC, is_fallback DESC, name COLLATE NOCASE, id
@@ -1188,23 +1235,24 @@ impl Storage {
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(row_to_provider).collect()
+        Ok(rows.into_iter().map(ProviderRow::into_config).collect())
     }
 
     pub async fn get_provider(&self, id: &str) -> AppResult<Option<ProviderConfig>> {
-        let row = sqlx::query(
+        let row = sqlx::query_as!(
+            ProviderRow,
             r#"
             SELECT
-                id, kind, name, base_url, model, enabled, is_default, is_fallback,
+                id AS "id!", kind, name, base_url, model, enabled, is_default, is_fallback,
                 config_json, secret_ref
             FROM translation_providers
             WHERE id = ?
             "#,
+            id,
         )
-        .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(row_to_provider).transpose()
+        Ok(row.map(ProviderRow::into_config))
     }
 
     pub async fn save_provider(&self, provider: &ProviderConfig) -> AppResult<ProviderConfig> {
@@ -1222,7 +1270,11 @@ impl Storage {
         });
         let now = now_ms();
         let config_json = serde_json::to_string(&provider.config)?;
-        sqlx::query(
+        let kind = provider_kind_str(provider.kind);
+        let enabled = i64::from(provider.enabled);
+        let is_default = i64::from(provider.is_default);
+        let is_fallback = i64::from(provider.is_fallback);
+        sqlx::query!(
             r#"
             INSERT INTO translation_providers (
                 id, kind, name, base_url, model, enabled, is_default, is_fallback,
@@ -1244,19 +1296,19 @@ impl Storage {
                 ),
                 updated_at = excluded.updated_at
             "#,
+            provider.id,
+            kind,
+            provider.name,
+            provider.base_url,
+            provider.model,
+            enabled,
+            is_default,
+            is_fallback,
+            config_json,
+            secret_ref,
+            now,
+            now,
         )
-        .bind(&provider.id)
-        .bind(provider_kind_str(provider.kind))
-        .bind(&provider.name)
-        .bind(&provider.base_url)
-        .bind(&provider.model)
-        .bind(i64::from(provider.enabled))
-        .bind(i64::from(provider.is_default))
-        .bind(i64::from(provider.is_fallback))
-        .bind(config_json)
-        .bind(secret_ref)
-        .bind(now)
-        .bind(now)
         .execute(&self.pool)
         .await?;
 
@@ -1266,19 +1318,19 @@ impl Storage {
     }
 
     pub async fn delete_provider(&self, id: &str) -> AppResult<()> {
-        sqlx::query("DELETE FROM translation_providers WHERE id = ?")
-            .bind(id)
+        sqlx::query!("DELETE FROM translation_providers WHERE id = ?", id)
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
     pub async fn provider_secret_ref(&self, id: &str) -> AppResult<Option<String>> {
-        let row: Option<Option<String>> =
-            sqlx::query_scalar("SELECT secret_ref FROM translation_providers WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query_scalar!(
+            "SELECT secret_ref FROM translation_providers WHERE id = ?",
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
         row.ok_or_else(|| AppError::not_found("provider not found"))
     }
 
@@ -1287,12 +1339,13 @@ impl Storage {
         provider_id: &str,
         secret_ref: Option<&str>,
     ) -> AppResult<()> {
-        let result = sqlx::query(
+        let now = now_ms();
+        let result = sqlx::query!(
             "UPDATE translation_providers SET secret_ref = ?, updated_at = ? WHERE id = ?",
+            secret_ref,
+            now,
+            provider_id,
         )
-        .bind(secret_ref)
-        .bind(now_ms())
-        .bind(provider_id)
         .execute(&self.pool)
         .await?;
         if result.rows_affected() == 0 {
@@ -1302,11 +1355,12 @@ impl Storage {
     }
 
     async fn provider_secret_ref_optional(&self, id: &str) -> AppResult<Option<String>> {
-        let row: Option<Option<String>> =
-            sqlx::query_scalar("SELECT secret_ref FROM translation_providers WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query_scalar!(
+            "SELECT secret_ref FROM translation_providers WHERE id = ?",
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.flatten())
     }
 
@@ -1316,14 +1370,12 @@ impl Storage {
             .as_object()
             .cloned()
             .ok_or_else(|| AppError::internal("preferences defaults are not an object"))?;
-        let rows = sqlx::query("SELECT key, value_json FROM preferences")
+        let rows = sqlx::query!(r#"SELECT key AS "key!", value_json FROM preferences"#)
             .fetch_all(&self.pool)
             .await?;
         for row in rows {
-            let key: String = row.try_get("key")?;
-            let raw: String = row.try_get("value_json")?;
-            let value: Value = serde_json::from_str(&raw)?;
-            object.insert(key, value);
+            let value: Value = serde_json::from_str(&row.value_json)?;
+            object.insert(row.key, value);
         }
         Ok(serde_json::from_value(Value::Object(object))?)
     }
@@ -1336,7 +1388,8 @@ impl Storage {
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
         for (key, value) in object {
-            sqlx::query(
+            let value_json = serde_json::to_string(value)?;
+            sqlx::query!(
                 r#"
                 INSERT INTO preferences (key, value_json, updated_at)
                 VALUES (?, ?, ?)
@@ -1344,10 +1397,10 @@ impl Storage {
                     value_json = excluded.value_json,
                     updated_at = excluded.updated_at
                 "#,
+                key,
+                value_json,
+                now,
             )
-            .bind(key)
-            .bind(serde_json::to_string(value)?)
-            .bind(now)
             .execute(&mut *tx)
             .await?;
         }
@@ -1367,7 +1420,8 @@ impl Storage {
         translated_text: &str,
     ) -> AppResult<()> {
         let now = now_ms();
-        sqlx::query(
+        let expires_at = now.saturating_add(TRANSLATION_CACHE_TTL_MS);
+        sqlx::query!(
             r#"
             INSERT INTO translation_cache (
                 cache_key, provider_id, source_text, source_lang, target_lang,
@@ -1383,16 +1437,16 @@ impl Storage {
                 translated_text = excluded.translated_text,
                 expires_at = excluded.expires_at
             "#,
+            cache_key,
+            provider_id,
+            source_text,
+            source_lang,
+            target_lang,
+            model,
+            translated_text,
+            now,
+            expires_at,
         )
-        .bind(cache_key)
-        .bind(provider_id)
-        .bind(source_text)
-        .bind(source_lang)
-        .bind(target_lang)
-        .bind(model)
-        .bind(translated_text)
-        .bind(now)
-        .bind(now.saturating_add(TRANSLATION_CACHE_TTL_MS))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1401,16 +1455,16 @@ impl Storage {
     #[cfg(test)]
     pub async fn get_cached_translation(&self, cache_key: &str) -> AppResult<Option<String>> {
         let now = now_ms();
-        let row: Option<String> = sqlx::query_scalar(
+        let row = sqlx::query_scalar!(
             r#"
             SELECT translated_text
             FROM translation_cache
             WHERE cache_key = ?
               AND (expires_at IS NULL OR expires_at > ?)
             "#,
+            cache_key,
+            now,
         )
-        .bind(cache_key)
-        .bind(now)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row)
@@ -1418,13 +1472,13 @@ impl Storage {
 
     pub async fn prune_expired_translation_cache(&self) -> AppResult<u64> {
         let now = now_ms();
-        let result = sqlx::query(
+        let result = sqlx::query!(
             r#"
             DELETE FROM translation_cache
             WHERE expires_at IS NOT NULL AND expires_at <= ?
             "#,
+            now,
         )
-        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
@@ -1437,7 +1491,10 @@ impl Storage {
         requests: u64,
         errors: u64,
     ) -> AppResult<()> {
-        sqlx::query(
+        let characters = characters.min(i64::MAX as u64) as i64;
+        let requests = requests.min(i64::MAX as u64) as i64;
+        let errors = errors.min(i64::MAX as u64) as i64;
+        sqlx::query!(
             r#"
             INSERT INTO provider_usage (
                 provider_id, day, characters, requests, errors
@@ -1448,11 +1505,11 @@ impl Storage {
                 requests = provider_usage.requests + excluded.requests,
                 errors = provider_usage.errors + excluded.errors
             "#,
+            provider_id,
+            characters,
+            requests,
+            errors,
         )
-        .bind(provider_id)
-        .bind(characters.min(i64::MAX as u64) as i64)
-        .bind(requests.min(i64::MAX as u64) as i64)
-        .bind(errors.min(i64::MAX as u64) as i64)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1540,6 +1597,7 @@ where
     let sasl_password_ref: Option<String> = None;
 
     let now = now_ms();
+    let port = i64::from(server.port);
     let alt_nicks = serde_json::to_string(&server.alt_nicks)?;
     let auto_join_channels = serde_json::to_string(&server.auto_join_channels)?;
     let encoding = match server.encoding.trim() {
@@ -1547,7 +1605,12 @@ where
         encoding => encoding.to_string(),
     };
     let tls_mode = if server.tls { "tls" } else { "none" };
-    sqlx::query(
+    let auth_method = auth_method_str(server.auth_method);
+    let auto_connect = i64::from(server.auto_connect);
+    let send_interval_ms = i64::from(crate::models::clamp_send_interval_ms(
+        server.send_interval_ms,
+    ));
+    sqlx::query!(
         r#"
         INSERT INTO servers (
             id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,
@@ -1593,33 +1656,31 @@ where
             send_interval_ms = excluded.send_interval_ms,
             updated_at = excluded.updated_at
         "#,
+        server.id,
+        server.name,
+        server.host,
+        port,
+        tls_mode,
+        server.tls_server_name,
+        server.nick,
+        alt_nicks,
+        auto_join_channels,
+        encoding,
+        server.username,
+        server.realname,
+        auth_method,
+        server.sasl_account,
+        server.sasl_mechanism,
+        sasl_password_ref,
+        nick_password_ref,
+        server_password_ref,
+        server.client_cert_path,
+        server.proxy_id,
+        auto_connect,
+        send_interval_ms,
+        now,
+        now,
     )
-    .bind(&server.id)
-    .bind(&server.name)
-    .bind(&server.host)
-    .bind(i64::from(server.port))
-    .bind(tls_mode)
-    .bind(&server.tls_server_name)
-    .bind(&server.nick)
-    .bind(alt_nicks)
-    .bind(auto_join_channels)
-    .bind(encoding)
-    .bind(&server.username)
-    .bind(&server.realname)
-    .bind(auth_method_str(server.auth_method))
-    .bind(&server.sasl_account)
-    .bind(&server.sasl_mechanism)
-    .bind(sasl_password_ref)
-    .bind(nick_password_ref)
-    .bind(server_password_ref)
-    .bind(&server.client_cert_path)
-    .bind(&server.proxy_id)
-    .bind(i64::from(server.auto_connect))
-    .bind(i64::from(crate::models::clamp_send_interval_ms(
-        server.send_interval_ms,
-    )))
-    .bind(now)
-    .bind(now)
     .execute(executor)
     .await?;
     Ok(())
@@ -1640,7 +1701,13 @@ where
     E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
 {
     let now = now_ms();
-    sqlx::query(
+    let kind = conversation_kind_str(conversation.kind);
+    let is_joined = i64::from(conversation.is_joined);
+    let is_favorite = i64::from(conversation.is_favorite);
+    let translation_enabled = i64::from(conversation.translation_enabled);
+    let display_mode = display_mode_str(conversation.display_mode);
+    let context_enabled = i64::from(conversation.context_enabled);
+    sqlx::query!(
         r#"
         INSERT INTO conversations (
             id, server_id, kind, name, name_key, topic, is_joined, is_favorite,
@@ -1664,83 +1731,150 @@ where
             context_enabled = excluded.context_enabled,
             updated_at = excluded.updated_at
         "#,
+        conversation.id,
+        conversation.server_id,
+        kind,
+        conversation.name,
+        conversation.name_key,
+        conversation.topic,
+        is_joined,
+        is_favorite,
+        conversation.sort_order,
+        translation_enabled,
+        conversation.target_lang,
+        display_mode,
+        conversation.provider_id,
+        context_enabled,
+        now,
+        now,
     )
-    .bind(&conversation.id)
-    .bind(&conversation.server_id)
-    .bind(conversation_kind_str(conversation.kind))
-    .bind(&conversation.name)
-    .bind(&conversation.name_key)
-    .bind(&conversation.topic)
-    .bind(i64::from(conversation.is_joined))
-    .bind(i64::from(conversation.is_favorite))
-    .bind(conversation.sort_order)
-    .bind(i64::from(conversation.translation_enabled))
-    .bind(&conversation.target_lang)
-    .bind(display_mode_str(conversation.display_mode))
-    .bind(&conversation.provider_id)
-    .bind(i64::from(conversation.context_enabled))
-    .bind(now)
-    .bind(now)
     .execute(executor)
     .await?;
     Ok(())
 }
 
-fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> AppResult<ServerConfig> {
-    let alt_nicks_json: String = row.try_get("alt_nicks_json")?;
-    let alt_nicks: Vec<String> = serde_json::from_str(&alt_nicks_json)?;
-    let auto_join_channels_json: String = row.try_get("auto_join_channels_json")?;
-    let auto_join_channels: Vec<String> = serde_json::from_str(&auto_join_channels_json)?;
-    let tls_mode: String = row.try_get("tls_mode")?;
-    let auth_method: String = row.try_get("auth_method")?;
-    let nick_password_ref: Option<String> = row.try_get("nick_password_secret_ref")?;
-    let server_password_ref: Option<String> = row.try_get("server_password_secret_ref")?;
-    let port: i64 = row.try_get("port")?;
-    Ok(ServerConfig {
-        id: row.try_get("id")?,
-        name: row.try_get("name")?,
-        host: row.try_get("host")?,
-        port: port.try_into().unwrap_or(0),
-        tls: tls_mode != "none",
-        tls_server_name: row.try_get("tls_server_name")?,
-        nick: row.try_get("nick")?,
-        alt_nicks,
-        auto_join_channels,
-        encoding: row.try_get("encoding")?,
-        username: row.try_get("username")?,
-        realname: row.try_get("realname")?,
-        auth_method: auth_method_from_str(&auth_method),
-        sasl_account: row.try_get("sasl_account")?,
-        sasl_mechanism: row.try_get("sasl_mechanism")?,
-        has_nick_password: nick_password_ref.is_some(),
-        has_server_password: server_password_ref.is_some(),
-        auto_connect: row.try_get::<i64, _>("auto_connect")? != 0,
-        client_cert_path: row.try_get("client_cert_path")?,
-        proxy_id: row.try_get("proxy_id")?,
-        send_interval_ms: crate::models::clamp_send_interval_ms(
-            row.try_get::<i64, _>("send_interval_ms")?
-                .try_into()
-                .unwrap_or(0),
-        ),
-    })
+struct ServerRow {
+    id: String,
+    name: String,
+    host: String,
+    port: i64,
+    tls_mode: String,
+    tls_server_name: Option<String>,
+    nick: String,
+    alt_nicks_json: String,
+    auto_join_channels_json: String,
+    encoding: String,
+    username: String,
+    realname: String,
+    auth_method: String,
+    sasl_account: Option<String>,
+    sasl_mechanism: Option<String>,
+    nick_password_secret_ref: Option<String>,
+    server_password_secret_ref: Option<String>,
+    auto_connect: i64,
+    client_cert_path: Option<String>,
+    proxy_id: Option<String>,
+    send_interval_ms: i64,
 }
 
-fn row_to_proxy_record(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyRecord> {
-    let password_secret_ref: Option<String> = row.try_get("password_secret_ref")?;
-    let has_password = password_secret_ref.as_deref().is_some();
-    let port: i64 = row.try_get("port")?;
-    Ok(ProxyRecord {
-        config: ProxyConfig {
-            id: row.try_get("id")?,
-            kind: row.try_get("kind")?,
-            host: row.try_get("host")?,
-            port: port.try_into().unwrap_or(0),
-            username: row.try_get("username")?,
-            has_password,
-            enabled: row.try_get::<i64, _>("enabled")? != 0,
-        },
-        password_secret_ref,
-    })
+impl ServerRow {
+    fn into_config(self) -> AppResult<ServerConfig> {
+        let alt_nicks: Vec<String> = serde_json::from_str(&self.alt_nicks_json)?;
+        let auto_join_channels: Vec<String> = serde_json::from_str(&self.auto_join_channels_json)?;
+        Ok(ServerConfig {
+            id: self.id,
+            name: self.name,
+            host: self.host,
+            port: self.port.try_into().unwrap_or(0),
+            tls: self.tls_mode != "none",
+            tls_server_name: self.tls_server_name,
+            nick: self.nick,
+            alt_nicks,
+            auto_join_channels,
+            encoding: self.encoding,
+            username: self.username,
+            realname: self.realname,
+            auth_method: auth_method_from_str(&self.auth_method),
+            sasl_account: self.sasl_account,
+            sasl_mechanism: self.sasl_mechanism,
+            has_nick_password: self.nick_password_secret_ref.is_some(),
+            has_server_password: self.server_password_secret_ref.is_some(),
+            auto_connect: self.auto_connect != 0,
+            client_cert_path: self.client_cert_path,
+            proxy_id: self.proxy_id,
+            send_interval_ms: crate::models::clamp_send_interval_ms(
+                self.send_interval_ms.try_into().unwrap_or(0),
+            ),
+        })
+    }
+}
+
+struct ProxyRow {
+    id: String,
+    kind: String,
+    host: String,
+    port: i64,
+    username: Option<String>,
+    password_secret_ref: Option<String>,
+    enabled: i64,
+}
+
+impl ProxyRow {
+    fn into_record(self) -> AppResult<ProxyRecord> {
+        let has_password = self.password_secret_ref.is_some();
+        Ok(ProxyRecord {
+            config: ProxyConfig {
+                id: self.id,
+                kind: ProxyKind::from_db_str(&self.kind)?,
+                host: self.host,
+                port: self.port.try_into().unwrap_or(0),
+                username: self.username,
+                has_password,
+                enabled: self.enabled != 0,
+            },
+            password_secret_ref: self.password_secret_ref,
+        })
+    }
+}
+
+struct ConversationLightRow {
+    id: String,
+    server_id: String,
+    kind: String,
+    name: String,
+    name_key: String,
+    topic: Option<String>,
+    is_joined: i64,
+    is_favorite: i64,
+    sort_order: i64,
+    translation_enabled: i64,
+    target_lang: Option<String>,
+    display_mode: String,
+    provider_id: Option<String>,
+    context_enabled: i64,
+}
+
+impl ConversationLightRow {
+    fn into_conversation(self) -> Conversation {
+        Conversation {
+            id: self.id,
+            server_id: self.server_id,
+            kind: conversation_kind_from_str(&self.kind),
+            name: self.name,
+            name_key: self.name_key,
+            topic: self.topic,
+            is_joined: self.is_joined != 0,
+            is_favorite: self.is_favorite != 0,
+            sort_order: self.sort_order,
+            unread_count: 0,
+            mention_count: 0,
+            translation_enabled: self.translation_enabled != 0,
+            target_lang: self.target_lang,
+            display_mode: display_mode_from_str(&self.display_mode),
+            provider_id: self.provider_id,
+            context_enabled: self.context_enabled != 0,
+        }
+    }
 }
 
 /// RFC 1459 case folding for one character.
@@ -1778,8 +1912,38 @@ pub(crate) fn is_mentioned(content: &str, nick: &str) -> bool {
     })
 }
 
-fn row_to_proxy(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProxyConfig> {
-    row_to_proxy_record(row).map(|record| record.config)
+struct ProviderRow {
+    id: String,
+    kind: String,
+    name: String,
+    base_url: Option<String>,
+    model: Option<String>,
+    enabled: i64,
+    is_default: i64,
+    is_fallback: i64,
+    config_json: String,
+    secret_ref: Option<String>,
+}
+
+impl ProviderRow {
+    fn into_config(self) -> ProviderConfig {
+        let kind = provider_kind_from_str(&self.kind);
+        let config =
+            serde_json::from_str(&self.config_json).unwrap_or_else(|_| Value::Object(Map::new()));
+        ProviderConfig {
+            id: self.id,
+            kind,
+            name: self.name,
+            base_url: self.base_url,
+            model: self.model,
+            enabled: self.enabled != 0,
+            is_default: self.is_default != 0,
+            is_fallback: self.is_fallback != 0,
+            has_secret: self.secret_ref.is_some(),
+            config,
+            capabilities: capabilities_for_kind(kind),
+        }
+    }
 }
 
 fn row_to_conversation(row: &sqlx::sqlite::SqliteRow) -> AppResult<Conversation> {
@@ -1853,27 +2017,6 @@ fn row_to_search_hit(row: &sqlx::sqlite::SqliteRow) -> AppResult<SearchHit> {
             .try_get::<Option<String>, _>("conversation_name")?
             .unwrap_or_default(),
         server_name: row.try_get("server_name")?,
-    })
-}
-
-fn row_to_provider(row: &sqlx::sqlite::SqliteRow) -> AppResult<ProviderConfig> {
-    let kind: String = row.try_get("kind")?;
-    let kind = provider_kind_from_str(&kind);
-    let config_json: String = row.try_get("config_json")?;
-    let config = serde_json::from_str(&config_json).unwrap_or_else(|_| Value::Object(Map::new()));
-    let secret_ref: Option<String> = row.try_get("secret_ref")?;
-    Ok(ProviderConfig {
-        id: row.try_get("id")?,
-        kind,
-        name: row.try_get("name")?,
-        base_url: row.try_get("base_url")?,
-        model: row.try_get("model")?,
-        enabled: row.try_get::<i64, _>("enabled")? != 0,
-        is_default: row.try_get::<i64, _>("is_default")? != 0,
-        is_fallback: row.try_get::<i64, _>("is_fallback")? != 0,
-        has_secret: secret_ref.is_some(),
-        config,
-        capabilities: capabilities_for_kind(kind),
     })
 }
 
@@ -2117,7 +2260,7 @@ mod tests {
     fn sample_proxy(id: &str) -> ProxyConfig {
         ProxyConfig {
             id: id.to_string(),
-            kind: "socks5".to_string(),
+            kind: ProxyKind::Socks5,
             host: "proxy.example.test".to_string(),
             port: 1080,
             username: Some("proxy-user".to_string()),

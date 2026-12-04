@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO provider_usage (\n                provider_id, day, characters, requests, errors\n            )\n            VALUES (?, date('now'), ?, ?, ?)\n            ON CONFLICT(provider_id, day) DO UPDATE SET\n                characters = provider_usage.characters + excluded.characters,\n                requests = provider_usage.requests + excluded.requests,\n                errors = provider_usage.errors + excluded.errors\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "e85dc6e378d5bd1a1e96f8bf9e4f4a36b15d62443fc8be2204dec895a6c2e858"
+}

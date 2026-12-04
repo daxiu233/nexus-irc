@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT secret_ref FROM translation_providers WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "secret_ref",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "secret_ref"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "958c70aed1bf528f3a582e38ccbadf98ce694c9a19fd6e9c0c50b14009715d79"
+}

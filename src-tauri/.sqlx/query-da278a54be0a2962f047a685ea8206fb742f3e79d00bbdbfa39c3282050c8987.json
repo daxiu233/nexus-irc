@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT nick, nick_key, prefix, account, away\n            FROM conversation_members\n            WHERE conversation_id = ?\n            ORDER BY nick_key\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "nick",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "nick"
+          }
+        }
+      },
+      {
+        "name": "nick_key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "nick_key"
+          }
+        }
+      },
+      {
+        "name": "prefix",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "prefix"
+          }
+        }
+      },
+      {
+        "name": "account",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "away",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "away"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "da278a54be0a2962f047a685ea8206fb742f3e79d00bbdbfa39c3282050c8987"
+}

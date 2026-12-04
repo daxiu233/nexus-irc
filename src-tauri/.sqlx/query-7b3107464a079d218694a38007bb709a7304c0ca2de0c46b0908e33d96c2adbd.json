@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                INSERT INTO preferences (key, value_json, updated_at)\n                VALUES (?, ?, ?)\n                ON CONFLICT(key) DO UPDATE SET\n                    value_json = excluded.value_json,\n                    updated_at = excluded.updated_at\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "7b3107464a079d218694a38007bb709a7304c0ca2de0c46b0908e33d96c2adbd"
+}

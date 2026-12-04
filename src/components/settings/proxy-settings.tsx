@@ -16,7 +16,7 @@ const EMPTY_FORM: ProxyInput = {
   enabled: true,
 };
 
-function kindLabel(kind: string): string {
+function kindLabel(kind: ProxyKind): string {
   return kind === "http_connect" ? "HTTP CONNECT" : "SOCKS5";
 }
 
@@ -58,7 +58,7 @@ export function ProxySettings() {
   const startEdit = (proxy: ProxyConfig) => {
     setEditing({
       id: proxy.id,
-      kind: proxy.kind === "http_connect" ? "http_connect" : "socks5",
+      kind: proxy.kind,
       host: proxy.host,
       port: proxy.port,
       username: proxy.username,

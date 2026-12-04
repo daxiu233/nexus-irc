@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{ProxyConfig, ServerConfig, validate_proxy_fields};
+use crate::models::{ProxyConfig, ProxyKind, ServerConfig, validate_proxy_fields};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -128,13 +128,12 @@ impl Connector for ProxyConnector {
         if !self.proxy.enabled {
             return Err(proxy_error("the configured proxy is disabled"));
         }
-        validate_proxy_fields(&self.proxy.kind, &self.proxy.host, self.proxy.port)
+        validate_proxy_fields(&self.proxy.host, self.proxy.port)
             .map_err(|error| proxy_error(error.message))?;
 
-        match self.proxy.kind.trim() {
-            "socks5" => self.connect_socks5(host, port).await,
-            "http_connect" => self.connect_http(host, port).await,
-            _ => Err(proxy_error("unsupported proxy kind")),
+        match self.proxy.kind {
+            ProxyKind::Socks5 => self.connect_socks5(host, port).await,
+            ProxyKind::HttpConnect => self.connect_http(host, port).await,
         }
     }
 }
@@ -481,10 +480,10 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    fn test_proxy(kind: &str) -> ProxyConfig {
+    fn test_proxy(kind: ProxyKind) -> ProxyConfig {
         ProxyConfig {
             id: "proxy-1".to_string(),
-            kind: kind.to_string(),
+            kind,
             host: "127.0.0.1".to_string(),
             port: 1080,
             username: None,
@@ -576,7 +575,7 @@ mod tests {
                 .expect("write tunneled payload");
         });
 
-        let mut proxy = test_proxy("http_connect");
+        let mut proxy = test_proxy(ProxyKind::HttpConnect);
         proxy.port = port;
         let connector = ProxyConnector::new(proxy, None);
         let mut stream = connector
@@ -612,7 +611,7 @@ mod tests {
                 .expect("write response");
         });
 
-        let mut proxy = test_proxy("http_connect");
+        let mut proxy = test_proxy(ProxyKind::HttpConnect);
         proxy.port = port;
         let connector = ProxyConnector::new(proxy, None);
         let mut stream = connector

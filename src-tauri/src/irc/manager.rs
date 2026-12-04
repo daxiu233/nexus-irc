@@ -362,7 +362,8 @@ mod tests {
     use super::*;
     use crate::events::AppEvent;
     use crate::models::{
-        AuthMethod, ConnectionState, Message as ChatMessage, MessageKind, ProxyConfig, ServerConfig,
+        AuthMethod, ConnectionState, Message as ChatMessage, MessageKind, ProxyConfig, ProxyKind,
+        ServerConfig,
     };
     use crate::security::MemorySecretStore;
     use crate::storage::Storage;
@@ -1160,7 +1161,7 @@ mod tests {
 
         let proxy = ProxyConfig {
             id: "proxy-1".to_string(),
-            kind: "http_connect".to_string(),
+            kind: ProxyKind::HttpConnect,
             host: "127.0.0.1".to_string(),
             port: proxy_port,
             username: Some("proxy-user".to_string()),

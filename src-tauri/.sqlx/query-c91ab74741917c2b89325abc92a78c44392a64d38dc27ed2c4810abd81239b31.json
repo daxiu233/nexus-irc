@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO proxy_configs (\n                id, kind, host, port, username, password_secret_ref, enabled\n            )\n            VALUES (?, ?, ?, ?, ?, ?, ?)\n            ON CONFLICT(id) DO UPDATE SET\n                kind = excluded.kind,\n                host = excluded.host,\n                port = excluded.port,\n                username = excluded.username,\n                password_secret_ref = coalesce(\n                    proxy_configs.password_secret_ref,\n                    excluded.password_secret_ref\n                ),\n                enabled = excluded.enabled\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "c91ab74741917c2b89325abc92a78c44392a64d38dc27ed2c4810abd81239b31"
+}

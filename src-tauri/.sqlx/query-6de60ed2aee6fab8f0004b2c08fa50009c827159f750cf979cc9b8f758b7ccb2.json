@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE conversations\n            SET\n                translation_enabled = ?,\n                target_lang = ?,\n                display_mode = ?,\n                provider_id = ?,\n                context_enabled = ?,\n                updated_at = ?\n            WHERE id = ?\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "6de60ed2aee6fab8f0004b2c08fa50009c827159f750cf979cc9b8f758b7ccb2"
+}

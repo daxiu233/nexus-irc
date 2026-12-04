@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE proxy_configs SET password_secret_ref = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "da886aea61ddaf100f8a148ffb8ce668f0aa73b5d9f32d408af265c96eafcc58"
+}

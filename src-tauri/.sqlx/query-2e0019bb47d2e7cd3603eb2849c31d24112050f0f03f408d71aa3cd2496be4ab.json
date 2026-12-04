@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT translated_text\n            FROM translation_cache\n            WHERE cache_key = ?\n              AND (expires_at IS NULL OR expires_at > ?)\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "translated_text",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_cache",
+            "name": "translated_text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2e0019bb47d2e7cd3603eb2849c31d24112050f0f03f408d71aa3cd2496be4ab"
+}

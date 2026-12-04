@@ -24,6 +24,7 @@ use crate::translation::provider::{
     TranslationProvider,
 };
 use crate::translation::providers::common;
+use futures_util::FutureExt;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -560,8 +561,24 @@ async fn run_worker(inner: Arc<TranslationInner>, mut receiver: mpsc::Receiver<T
         let inner = Arc::clone(&inner);
         tokio::spawn(async move {
             let _slot = slot;
-            if let Err(error) = process_job(inner, job).await {
-                tracing::warn!(%error, "translation job failed");
+            match std::panic::AssertUnwindSafe(process_job(inner, job))
+                .catch_unwind()
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "translation job failed");
+                }
+                Err(payload) => {
+                    let message = if let Some(msg) = payload.downcast_ref::<&str>() {
+                        (*msg).to_string()
+                    } else if let Some(msg) = payload.downcast_ref::<String>() {
+                        msg.clone()
+                    } else {
+                        "unknown panic".to_string()
+                    };
+                    tracing::error!(panic = %message, "translation worker panicked; isolating failure");
+                }
             }
         });
     }

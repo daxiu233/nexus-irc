@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO servers (\n            id, name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,\n            auto_join_channels_json, encoding, username, realname, auth_method,\n            sasl_account, sasl_mechanism,\n            sasl_password_secret_ref, nick_password_secret_ref,\n            server_password_secret_ref, client_cert_path, proxy_id, auto_connect,\n            send_interval_ms, reconnect_policy_json, created_at, updated_at\n        )\n        VALUES (\n            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?\n        )\n        ON CONFLICT(id) DO UPDATE SET\n            name = excluded.name,\n            host = excluded.host,\n            port = excluded.port,\n            tls_mode = excluded.tls_mode,\n            tls_server_name = excluded.tls_server_name,\n            nick = excluded.nick,\n            alt_nicks_json = excluded.alt_nicks_json,\n            auto_join_channels_json = excluded.auto_join_channels_json,\n            encoding = excluded.encoding,\n            username = excluded.username,\n            realname = excluded.realname,\n            auth_method = excluded.auth_method,\n            sasl_account = excluded.sasl_account,\n            sasl_mechanism = excluded.sasl_mechanism,\n            sasl_password_secret_ref = coalesce(\n                servers.sasl_password_secret_ref,\n                excluded.sasl_password_secret_ref\n            ),\n            nick_password_secret_ref = coalesce(\n                servers.nick_password_secret_ref,\n                excluded.nick_password_secret_ref\n            ),\n            server_password_secret_ref = coalesce(\n                servers.server_password_secret_ref,\n                excluded.server_password_secret_ref\n            ),\n            client_cert_path = excluded.client_cert_path,\n            proxy_id = excluded.proxy_id,\n            auto_connect = excluded.auto_connect,\n            send_interval_ms = excluded.send_interval_ms,\n            updated_at = excluded.updated_at\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 24
+    },
+    "nullable": []
+  },
+  "hash": "9c8efb02278f4fb9015a1c601dd5ac8d3633ad45f4e7e30c549c64dcaf55043f"
+}

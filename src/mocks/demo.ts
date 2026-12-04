@@ -182,6 +182,7 @@ export const demoPreferences: Preferences = {
   channelWidth: 252,
   memberWidth: 220,
   notificationsEnabled: true,
+  allowCloudTranslation: true,
 };
 
 export const demoServerViews: ServerView[] = [

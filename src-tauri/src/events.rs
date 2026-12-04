@@ -2,9 +2,40 @@ use crate::models::{
     ConnectionStatus, Conversation, Member, Message, ProviderHealth, TranslationView,
 };
 use serde::Serialize;
-use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast;
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StatusEventPayload {
+    pub status: ConnectionStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationEventPayload {
+    pub message_id: String,
+    pub translation: TranslationView,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MembersEventPayload {
+    pub conversation_id: String,
+    pub members: Vec<Member>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MembersDeltaEventPayload {
+    pub conversation_id: String,
+    pub upserted: Vec<Member>,
+    pub removed: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(
@@ -78,7 +109,7 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                 Ok(event) => {
                     let result = match event {
                         AppEvent::ServerStatus { status } => {
-                            app.emit("irc://status", json!({ "status": status }))
+                            app.emit("irc://status", StatusEventPayload { status })
                         }
                         AppEvent::MessageCreated { message } => app.emit("irc://message", message),
                         AppEvent::TranslationUpdated {
@@ -86,7 +117,10 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                             translation,
                         } => app.emit(
                             "irc://message-translation",
-                            json!({ "messageId": message_id, "translation": translation }),
+                            TranslationEventPayload {
+                                message_id,
+                                translation,
+                            },
                         ),
                         AppEvent::ConversationUpdated { conversation } => {
                             app.emit("irc://conversation", conversation)
@@ -96,7 +130,10 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                             members,
                         } => app.emit(
                             "irc://members",
-                            json!({ "conversationId": conversation_id, "members": members }),
+                            MembersEventPayload {
+                                conversation_id,
+                                members,
+                            },
                         ),
                         AppEvent::MessagePersisted { .. } => Ok(()),
                         AppEvent::MembersDelta {
@@ -105,11 +142,11 @@ pub fn spawn_bridge(app: AppHandle, mut rx: broadcast::Receiver<AppEvent>) {
                             removed,
                         } => app.emit(
                             "irc://members-delta",
-                            json!({
-                                "conversationId": conversation_id,
-                                "upserted": upserted,
-                                "removed": removed
-                            }),
+                            MembersDeltaEventPayload {
+                                conversation_id,
+                                upserted,
+                                removed,
+                            },
                         ),
                         AppEvent::ProviderHealthChanged { health } => {
                             app.emit("translation://provider-health", health)

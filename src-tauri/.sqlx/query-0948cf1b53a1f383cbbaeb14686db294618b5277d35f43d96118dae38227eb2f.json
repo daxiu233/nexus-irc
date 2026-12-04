@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                INSERT INTO conversation_members (\n                    conversation_id, nick, nick_key, prefix, account, away, last_seen\n                )\n                VALUES (?, ?, ?, ?, ?, ?, ?)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "0948cf1b53a1f383cbbaeb14686db294618b5277d35f43d96118dae38227eb2f"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO translation_providers (\n                id, kind, name, base_url, model, enabled, is_default, is_fallback,\n                config_json, secret_ref, created_at, updated_at\n            )\n            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n            ON CONFLICT(id) DO UPDATE SET\n                kind = excluded.kind,\n                name = excluded.name,\n                base_url = excluded.base_url,\n                model = excluded.model,\n                enabled = excluded.enabled,\n                is_default = excluded.is_default,\n                is_fallback = excluded.is_fallback,\n                config_json = excluded.config_json,\n                secret_ref = coalesce(\n                    translation_providers.secret_ref,\n                    excluded.secret_ref\n                ),\n                updated_at = excluded.updated_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "4194794257ca375b8372373ea558fca79642fc0836dde5bcb4054f342624c441"
+}

@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                id AS \"id!\", kind, name, base_url, model, enabled, is_default, is_fallback,\n                config_json, secret_ref\n            FROM translation_providers\n            WHERE id = ?\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "base_url",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "base_url"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "enabled",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "is_default",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "is_default"
+          }
+        }
+      },
+      {
+        "name": "is_fallback",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "is_fallback"
+          }
+        }
+      },
+      {
+        "name": "config_json",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "config_json"
+          }
+        }
+      },
+      {
+        "name": "secret_ref",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "translation_providers",
+            "name": "secret_ref"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "7bed254ddf4cf7b4e82e4340231125cc3f1fb23f6926116b02d59ad0d4f7e7c1"
+}

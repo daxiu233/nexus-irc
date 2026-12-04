@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO translations (\n                id, message_id, provider_id, provider_key, provider_name_snapshot,\n                source_lang, target_lang, content, status, error_code, model,\n                context_hash, attempts, next_retry_at, created_at, updated_at\n            )\n            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 1, NULL, ?, ?)\n            ON CONFLICT(message_id, provider_key, target_lang, context_hash) DO UPDATE SET\n                provider_id = excluded.provider_id,\n                provider_name_snapshot = excluded.provider_name_snapshot,\n                source_lang = excluded.source_lang,\n                content = excluded.content,\n                status = excluded.status,\n                error_code = excluded.error_code,\n                model = excluded.model,\n                attempts = translations.attempts + 1,\n                next_retry_at = NULL,\n                updated_at = excluded.updated_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "f4332e623d2d0489e13ab3fd215720e69df6867b9ba4c9dcd713a40ba16a6a2f"
+}

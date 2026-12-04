@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE conversations SET sort_order = ?, updated_at = ?\n                 WHERE id = ? AND server_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3bb425389fb35451d23d2f7ec3ce14ccbdc6ef52049269eed598034e7e5b5bef"
+}

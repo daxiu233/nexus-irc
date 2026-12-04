@@ -379,7 +379,7 @@ impl MemberList {
             }
         }
 
-        let rest = &token[nick_start..];
+        let rest = token.get(nick_start..)?;
         let nick = rest.split(['!', '@']).next().unwrap_or_default();
         if nick.is_empty() {
             return None;

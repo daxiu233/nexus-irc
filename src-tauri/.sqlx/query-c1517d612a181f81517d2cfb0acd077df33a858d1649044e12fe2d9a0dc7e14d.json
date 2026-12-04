@@ -1,0 +1,266 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                id AS \"id!\", name, host, port, tls_mode, tls_server_name, nick, alt_nicks_json,\n                auto_join_channels_json, encoding, username, realname, auth_method, sasl_account,\n                sasl_mechanism,\n                nick_password_secret_ref, server_password_secret_ref, auto_connect,\n                client_cert_path, proxy_id, send_interval_ms\n            FROM servers\n            WHERE id = ?\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "host",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "name": "port",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "port"
+          }
+        }
+      },
+      {
+        "name": "tls_mode",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "tls_mode"
+          }
+        }
+      },
+      {
+        "name": "tls_server_name",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "tls_server_name"
+          }
+        }
+      },
+      {
+        "name": "nick",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "nick"
+          }
+        }
+      },
+      {
+        "name": "alt_nicks_json",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "alt_nicks_json"
+          }
+        }
+      },
+      {
+        "name": "auto_join_channels_json",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "auto_join_channels_json"
+          }
+        }
+      },
+      {
+        "name": "encoding",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "encoding"
+          }
+        }
+      },
+      {
+        "name": "username",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "realname",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "realname"
+          }
+        }
+      },
+      {
+        "name": "auth_method",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "auth_method"
+          }
+        }
+      },
+      {
+        "name": "sasl_account",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "sasl_account"
+          }
+        }
+      },
+      {
+        "name": "sasl_mechanism",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "sasl_mechanism"
+          }
+        }
+      },
+      {
+        "name": "nick_password_secret_ref",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "nick_password_secret_ref"
+          }
+        }
+      },
+      {
+        "name": "server_password_secret_ref",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "server_password_secret_ref"
+          }
+        }
+      },
+      {
+        "name": "auto_connect",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "auto_connect"
+          }
+        }
+      },
+      {
+        "name": "client_cert_path",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "client_cert_path"
+          }
+        }
+      },
+      {
+        "name": "proxy_id",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "proxy_id"
+          }
+        }
+      },
+      {
+        "name": "send_interval_ms",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "send_interval_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "c1517d612a181f81517d2cfb0acd077df33a858d1649044e12fe2d9a0dc7e14d"
+}

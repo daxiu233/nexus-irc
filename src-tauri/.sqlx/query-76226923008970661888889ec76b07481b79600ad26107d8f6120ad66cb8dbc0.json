@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE conversations\n            SET last_read_at = max(coalesce(last_read_at, 0), ?)\n            WHERE id = ?\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "76226923008970661888889ec76b07481b79600ad26107d8f6120ad66cb8dbc0"
+}

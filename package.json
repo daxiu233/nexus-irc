@@ -10,6 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
+    "gen:types": "cd src-tauri && UPDATE_TS_BINDINGS=1 cargo test ipc_typescript_bindings_are_up_to_date",
+    "sqlx:prepare": "bash scripts/sqlx-prepare.sh",
     "tauri": "tauri"
   },
   "dependencies": {

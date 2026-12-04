@@ -161,7 +161,7 @@ pub async fn save_proxy(state: State<'_, AppState>, input: ProxyInput) -> AppRes
         .filter(|username| !username.is_empty());
     let proxy = ProxyConfig {
         id,
-        kind: input.kind.trim().to_string(),
+        kind: input.kind,
         host: input.host.trim().to_string(),
         port: input.port,
         username,

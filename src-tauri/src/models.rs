@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionState {
     #[default]
@@ -15,6 +16,7 @@ pub enum ConnectionState {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {
     #[default]
@@ -26,6 +28,7 @@ pub enum AuthMethod {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationKind {
     #[default]
@@ -34,6 +37,7 @@ pub enum ConversationKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DisplayMode {
     Original,
@@ -44,6 +48,7 @@ pub enum DisplayMode {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
     #[default]
@@ -63,6 +68,7 @@ pub enum MessageKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TranslationStatus {
     #[default]
@@ -74,6 +80,7 @@ pub enum TranslationStatus {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     #[default]
@@ -86,6 +93,7 @@ pub enum ProviderKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderHealthStatus {
     #[default]
@@ -95,6 +103,7 @@ pub enum ProviderHealthStatus {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     Light,
@@ -104,6 +113,7 @@ pub enum Theme {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Density {
     Compact,
@@ -111,11 +121,40 @@ pub enum Density {
     Comfortable,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyKind {
+    #[default]
+    Socks5,
+    HttpConnect,
+}
+
+impl ProxyKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Socks5 => "socks5",
+            Self::HttpConnect => "http_connect",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> AppResult<Self> {
+        match value.trim() {
+            "socks5" => Ok(Self::Socks5),
+            "http_connect" => Ok(Self::HttpConnect),
+            other => Err(AppError::invalid(format!(
+                "unsupported proxy kind: {other}"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyConfig {
     pub id: String,
-    pub kind: String,
+    pub kind: ProxyKind,
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
@@ -124,10 +163,11 @@ pub struct ProxyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyInput {
     pub id: Option<String>,
-    pub kind: String,
+    pub kind: ProxyKind,
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
@@ -136,16 +176,11 @@ pub struct ProxyInput {
 
 impl ProxyInput {
     pub fn validate(&self) -> AppResult<()> {
-        validate_proxy_fields(&self.kind, &self.host, self.port)
+        validate_proxy_fields(&self.host, self.port)
     }
 }
 
-pub fn validate_proxy_fields(kind: &str, host: &str, port: u16) -> AppResult<()> {
-    if !matches!(kind.trim(), "socks5" | "http_connect") {
-        return Err(AppError::invalid(
-            "proxy kind must be socks5 or http_connect",
-        ));
-    }
+pub fn validate_proxy_fields(host: &str, port: u16) -> AppResult<()> {
     if host.trim().is_empty() {
         return Err(AppError::invalid("proxy host is required"));
     }
@@ -164,6 +199,7 @@ pub fn validate_proxy_fields(kind: &str, host: &str, port: u16) -> AppResult<()>
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
     pub id: String,
@@ -175,8 +211,10 @@ pub struct ServerConfig {
     pub nick: String,
     pub alt_nicks: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = false))]
     pub auto_join_channels: Vec<String>,
     #[serde(default = "default_encoding")]
+    #[cfg_attr(test, ts(optional = false))]
     pub encoding: String,
     pub username: String,
     pub realname: String,
@@ -191,6 +229,7 @@ pub struct ServerConfig {
     /// Sustained interval between outbound lines once the initial burst is
     /// spent (flood control). Clamped to `SEND_INTERVAL_RANGE_MS`.
     #[serde(default = "default_send_interval_ms")]
+    #[cfg_attr(test, ts(optional = false))]
     pub send_interval_ms: u32,
 }
 
@@ -247,6 +286,7 @@ pub fn default_encoding() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionTestResult {
     pub latency_ms: u64,
@@ -255,6 +295,7 @@ pub struct ConnectionTestResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionStatus {
     pub server_id: String,
@@ -275,6 +316,7 @@ impl ConnectionStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ServerView {
     pub config: ServerConfig,
@@ -284,6 +326,7 @@ pub struct ServerView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
     pub id: String,
@@ -305,6 +348,7 @@ pub struct Conversation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Member {
     pub nick: String,
@@ -315,6 +359,7 @@ pub struct Member {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TranslationView {
     pub status: TranslationStatus,
@@ -328,6 +373,7 @@ pub struct TranslationView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
@@ -347,6 +393,7 @@ pub struct Message {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePage {
     pub messages: Vec<Message>,
@@ -354,6 +401,7 @@ pub struct MessagePage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub message: Message,
@@ -362,6 +410,7 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCapabilities {
     pub detection: bool,
@@ -384,6 +433,7 @@ impl Default for ProviderCapabilities {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
     pub id: String,
@@ -395,11 +445,13 @@ pub struct ProviderConfig {
     pub is_default: bool,
     pub is_fallback: bool,
     pub has_secret: bool,
+    #[cfg_attr(test, ts(type = "Record<string, unknown>"))]
     pub config: Value,
     pub capabilities: ProviderCapabilities,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderHealth {
     pub provider_id: String,
@@ -409,6 +461,7 @@ pub struct ProviderHealth {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     pub theme: Theme,
@@ -425,6 +478,7 @@ pub struct Preferences {
     pub member_width: u32,
     pub notifications_enabled: bool,
     #[serde(default = "default_true")]
+    #[cfg_attr(test, ts(optional = false))]
     pub allow_cloud_translation: bool,
 }
 
@@ -454,6 +508,7 @@ impl Default for Preferences {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     pub servers: Vec<ServerView>,
@@ -463,6 +518,7 @@ pub struct Bootstrap {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DraftTranslationRequest {
     pub text: String,
@@ -472,6 +528,7 @@ pub struct DraftTranslationRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TranslateMessageRequest {
     pub message_id: String,
@@ -481,6 +538,7 @@ pub struct TranslateMessageRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessageRequest {
     pub server_id: String,
@@ -489,6 +547,7 @@ pub struct SendMessageRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct JoinPartRequest {
     pub server_id: String,
@@ -496,6 +555,7 @@ pub struct JoinPartRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInput {
     pub id: Option<String>,
@@ -506,10 +566,12 @@ pub struct ProviderInput {
     pub enabled: bool,
     pub is_default: bool,
     pub is_fallback: bool,
+    #[cfg_attr(test, ts(type = "Record<string, unknown>"))]
     pub config: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSecretInput {
     pub provider_id: String,
@@ -517,6 +579,7 @@ pub struct ProviderSecretInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderModelsRequest {
     pub id: Option<String>,
@@ -524,10 +587,12 @@ pub struct ProviderModelsRequest {
     pub base_url: Option<String>,
     pub secret: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = false, type = "Record<string, unknown>"))]
     pub config: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TranslationResult {
     pub text: String,
@@ -552,6 +617,7 @@ pub struct WorkspaceImport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSummary {
     pub servers: usize,
@@ -566,10 +632,10 @@ pub fn now_ms() -> i64 {
 mod tests {
     use super::*;
 
-    fn proxy_input(kind: &str, host: &str, port: u16) -> ProxyInput {
+    fn proxy_input(kind: ProxyKind, host: &str, port: u16) -> ProxyInput {
         ProxyInput {
             id: None,
-            kind: kind.to_string(),
+            kind,
             host: host.to_string(),
             port,
             username: None,
@@ -579,30 +645,42 @@ mod tests {
 
     #[test]
     fn proxy_input_accepts_supported_kinds() {
-        proxy_input("socks5", "127.0.0.1", 1080)
+        proxy_input(ProxyKind::Socks5, "127.0.0.1", 1080)
             .validate()
             .expect("socks5 proxy");
-        proxy_input("http_connect", "proxy.example.test", 8080)
+        proxy_input(ProxyKind::HttpConnect, "proxy.example.test", 8080)
             .validate()
             .expect("http connect proxy");
     }
 
     #[test]
     fn proxy_input_rejects_invalid_values() {
-        assert_eq!(
-            proxy_input("http", "127.0.0.1", 8080)
-                .validate()
-                .expect_err("unsupported kind")
-                .code,
-            "invalid_request"
-        );
-        assert!(proxy_input("socks5", "   ", 1080).validate().is_err());
         assert!(
-            proxy_input("socks5", "proxy host", 1080)
+            serde_json::from_value::<ProxyInput>(serde_json::json!({
+                "id": null,
+                "kind": "http",
+                "host": "127.0.0.1",
+                "port": 8080,
+                "username": null,
+                "enabled": true
+            }))
+            .is_err()
+        );
+        assert!(
+            proxy_input(ProxyKind::Socks5, "   ", 1080)
                 .validate()
                 .is_err()
         );
-        assert!(proxy_input("socks5", "127.0.0.1", 0).validate().is_err());
+        assert!(
+            proxy_input(ProxyKind::Socks5, "proxy host", 1080)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            proxy_input(ProxyKind::Socks5, "127.0.0.1", 0)
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]
@@ -623,7 +701,7 @@ mod tests {
 
     #[test]
     fn proxy_input_uses_camel_case_fields() {
-        let json = serde_json::to_value(proxy_input("socks5", "127.0.0.1", 1080))
+        let json = serde_json::to_value(proxy_input(ProxyKind::Socks5, "127.0.0.1", 1080))
             .expect("serialize proxy input");
         assert_eq!(json["kind"], "socks5");
         assert!(json.get("username").is_some());
@@ -654,5 +732,85 @@ mod tests {
         assert_eq!(json["latencyMs"], 42);
         assert_eq!(json["tls"], true);
         assert_eq!(json["proxy"], false);
+    }
+
+    #[test]
+    fn ipc_typescript_bindings_are_up_to_date() {
+        use ts_rs::TS;
+
+        let cfg = ts_rs::Config::new().with_large_int("number");
+        let decls = [
+            ConnectionState::decl(&cfg),
+            AuthMethod::decl(&cfg),
+            ConversationKind::decl(&cfg),
+            DisplayMode::decl(&cfg),
+            MessageKind::decl(&cfg),
+            TranslationStatus::decl(&cfg),
+            ProviderKind::decl(&cfg),
+            ProviderHealthStatus::decl(&cfg),
+            Theme::decl(&cfg),
+            Density::decl(&cfg),
+            ProxyKind::decl(&cfg),
+            ProxyConfig::decl(&cfg),
+            ProxyInput::decl(&cfg),
+            ServerConfig::decl(&cfg),
+            ConnectionTestResult::decl(&cfg),
+            ConnectionStatus::decl(&cfg),
+            ServerView::decl(&cfg),
+            Conversation::decl(&cfg),
+            Member::decl(&cfg),
+            TranslationView::decl(&cfg),
+            Message::decl(&cfg),
+            MessagePage::decl(&cfg),
+            SearchHit::decl(&cfg),
+            ProviderCapabilities::decl(&cfg),
+            ProviderConfig::decl(&cfg),
+            ProviderModelsRequest::decl(&cfg),
+            ProviderHealth::decl(&cfg),
+            Preferences::decl(&cfg),
+            Bootstrap::decl(&cfg),
+            ImportSummary::decl(&cfg),
+            DraftTranslationRequest::decl(&cfg),
+            TranslateMessageRequest::decl(&cfg),
+            SendMessageRequest::decl(&cfg),
+            JoinPartRequest::decl(&cfg),
+            ProviderInput::decl(&cfg),
+            ProviderSecretInput::decl(&cfg),
+            TranslationResult::decl(&cfg),
+            AppError::decl(&cfg),
+            crate::events::StatusEventPayload::decl(&cfg),
+            crate::events::TranslationEventPayload::decl(&cfg),
+            crate::events::MembersEventPayload::decl(&cfg),
+            crate::events::MembersDeltaEventPayload::decl(&cfg),
+        ];
+
+        let mut generated = String::from(
+            "// Auto-generated from Rust IPC definitions via `ts-rs`.\n\
+             // Run `pnpm gen:types` (or `UPDATE_TS_BINDINGS=1 cargo test ipc_typescript_bindings_are_up_to_date`) to regenerate.\n\n",
+        );
+        for decl in decls {
+            generated.push_str("export ");
+            generated.push_str(decl.trim());
+            generated.push_str("\n\n");
+        }
+        generated.push_str(
+            "export interface LayoutPreferences {\n\
+             \x20 channelWidth: number;\n\
+             \x20 memberWidth: number;\n\
+             \x20 memberPanelVisible: boolean;\n\
+             \x20 channelSidebarVisible: boolean;\n\
+             }\n",
+        );
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/types/ipc.ts");
+        if std::env::var_os("UPDATE_TS_BINDINGS").is_some() {
+            std::fs::write(&path, &generated).expect("write src/types/ipc.ts");
+        }
+
+        let current = std::fs::read_to_string(&path).expect("read src/types/ipc.ts");
+        assert_eq!(
+            current, generated,
+            "src/types/ipc.ts is out of sync with Rust IPC models; run `pnpm gen:types`"
+        );
     }
 }

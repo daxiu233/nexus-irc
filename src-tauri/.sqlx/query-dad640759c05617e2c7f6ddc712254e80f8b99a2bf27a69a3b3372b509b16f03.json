@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT\n                server_password_secret_ref AS server_password,\n                nick_password_secret_ref AS nick_password,\n                sasl_password_secret_ref AS sasl_password\n            FROM servers\n            WHERE id = ?\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "server_password",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "server_password_secret_ref"
+          }
+        }
+      },
+      {
+        "name": "nick_password",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "nick_password_secret_ref"
+          }
+        }
+      },
+      {
+        "name": "sasl_password",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "sasl_password_secret_ref"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "dad640759c05617e2c7f6ddc712254e80f8b99a2bf27a69a3b3372b509b16f03"
+}

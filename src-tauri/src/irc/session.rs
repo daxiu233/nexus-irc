@@ -20,7 +20,7 @@ use crate::models::{
 use crate::security::SecretStore;
 use crate::storage::SharedStorage;
 use futures_util::stream::SplitSink;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use irc_proto::{BatchSubCommand, CapSubCommand, Command, Message as IrcMessage, Response};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -74,6 +74,33 @@ pub(crate) struct SessionHandle {
     task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+async fn run_supervised_session<F>(server_id: String, status: Arc<StatusSink>, future: F)
+where
+    F: std::future::Future<Output = ()>,
+{
+    if let Err(payload) = std::panic::AssertUnwindSafe(future).catch_unwind().await {
+        let panic_msg = panic_payload_message(payload);
+        tracing::error!(
+            server_id = %server_id,
+            panic = %panic_msg,
+            "IRC session task panicked; isolating failure"
+        );
+        status.set(
+            ConnectionState::Error,
+            Some(format!("IRC 会话内部异常已隔离: {panic_msg}")),
+        );
+    }
+}
 impl SessionHandle {
     pub(crate) fn spawn(
         config: ServerConfig,
@@ -87,11 +114,22 @@ impl SessionHandle {
         let (stop_tx, stop_rx) = watch::channel(false);
         let server_id = config.id.clone();
         let task_status = Arc::clone(&status);
+        let panic_server_id = server_id.clone();
+        let panic_status = Arc::clone(&status);
         let task = tokio::spawn(async move {
-            let runtime =
-                SessionRuntime::new(config, storage, credentials, events, task_status, connector)
-                    .await;
-            runtime.run(command_rx, stop_rx).await;
+            let fut = async move {
+                let runtime = SessionRuntime::new(
+                    config,
+                    storage,
+                    credentials,
+                    events,
+                    task_status,
+                    connector,
+                )
+                .await;
+                runtime.run(command_rx, stop_rx).await;
+            };
+            run_supervised_session(panic_server_id, panic_status, fut).await;
         });
 
         Arc::new(Self {
@@ -3363,5 +3401,24 @@ mod tests {
         assert_eq!(matched.kind, MessageKind::Action);
         assert_eq!(matched.content, "waves");
         assert!(!ctx.is_stable());
+    }
+
+    #[tokio::test]
+    async fn session_panic_is_isolated_into_error_status() {
+        let events = EventBus::new(16);
+        let status = StatusSink::new("s-panic", events);
+        run_supervised_session("s-panic".to_string(), Arc::clone(&status), async {
+            panic!("boom in irc session");
+        })
+        .await;
+
+        let snapshot = status.snapshot();
+        assert_eq!(snapshot.state, ConnectionState::Error);
+        assert!(
+            snapshot
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("boom in irc session"))
+        );
     }
 }

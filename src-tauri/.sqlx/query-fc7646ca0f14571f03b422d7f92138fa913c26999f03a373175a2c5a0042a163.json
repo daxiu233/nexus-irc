@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT password_secret_ref FROM proxy_configs WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "password_secret_ref",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proxy_configs",
+            "name": "password_secret_ref"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "fc7646ca0f14571f03b422d7f92138fa913c26999f03a373175a2c5a0042a163"
+}
