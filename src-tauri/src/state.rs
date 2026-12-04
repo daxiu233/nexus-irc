@@ -74,7 +74,8 @@ impl AppState {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
-                if let AppEvent::MessageCreated { message } = event {
+                // Wait for the row to be stored: translations reference it.
+                if let AppEvent::MessagePersisted { message } = event {
                     if message.is_history {
                         continue;
                     }

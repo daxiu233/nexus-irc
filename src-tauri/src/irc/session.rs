@@ -476,7 +476,13 @@ enum ConnectionOutcome {
 /// unbounded; member-list snapshots go through `PendingMembers` instead.
 enum PersistJob {
     Conversation(Conversation),
-    Message(ChatMessage),
+    /// `announce`: emit `MessagePersisted` once written so auto-translation
+    /// only starts after the row exists (an instant cache hit could otherwise
+    /// try to attach its result to a message that is not stored yet).
+    Message {
+        message: ChatMessage,
+        announce: bool,
+    },
     Flush(oneshot::Sender<()>),
 }
 
@@ -1759,7 +1765,10 @@ impl SessionRuntime {
                     pending.server_msgid = Some(msgid.to_string());
                     pending.raw_line = Some(raw.to_string());
                     self.redact_service_secrets(&mut pending);
-                    self.persist(PersistJob::Message(pending));
+                    self.persist(PersistJob::Message {
+                        message: pending,
+                        announce: false,
+                    });
                     ctx.remember_msgid(msgid);
                 }
                 return Ok(());
@@ -2655,7 +2664,8 @@ impl SessionRuntime {
         if !peer_is_service {
             return;
         }
-        if let Some(redacted) = crate::translation::filters::redact_service_command(&message.content)
+        if let Some(redacted) =
+            crate::translation::filters::redact_service_command(&message.content)
         {
             message.content = redacted;
             message.raw_line = None;
@@ -2664,7 +2674,10 @@ impl SessionRuntime {
 
     fn publish_message(&self, mut message: ChatMessage) {
         self.redact_service_secrets(&mut message);
-        self.persist(PersistJob::Message(message.clone()));
+        self.persist(PersistJob::Message {
+            message: message.clone(),
+            announce: true,
+        });
         self.events.emit(AppEvent::MessageCreated { message });
     }
 
@@ -2745,13 +2758,17 @@ async fn persistence_worker(
                             ),
                         }
                     }
-                    PersistJob::Message(message) => {
-                        if let Err(error) = persistence.insert_message(&message).await {
-                            tracing::debug!(
+                    PersistJob::Message { message, announce } => {
+                        match persistence.insert_message(&message).await {
+                            Ok(()) if announce => {
+                                events.emit(AppEvent::MessagePersisted { message });
+                            }
+                            Ok(()) => {}
+                            Err(error) => tracing::debug!(
                                 %error,
                                 message_id = %message.id,
                                 "failed to persist IRC message"
-                            );
+                            ),
                         }
                     }
                     PersistJob::Flush(reply) => {

@@ -22,6 +22,13 @@ pub enum AppEvent {
     MessageUpdated {
         message: Message,
     },
+    /// Internal: a freshly received message has been written to the database.
+    /// Work that needs the stored row (auto-translation) listens for this
+    /// instead of `MessageCreated`, which fires before the write. Not
+    /// forwarded to the webview.
+    MessagePersisted {
+        message: Message,
+    },
     TranslationUpdated {
         message_id: String,
         translation: TranslationView,
