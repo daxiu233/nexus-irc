@@ -80,7 +80,16 @@ struct TranslationInner {
     job_slots: Arc<Semaphore>,
     provider_semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
     in_flight: Arc<Mutex<HashMap<String, InFlightEntry>>>,
+    /// Built providers by id (or `DEFAULT_PROVIDER_KEY`), so a busy channel
+    /// does not hit the keychain (and its authorization prompt on unsigned
+    /// builds) plus two database queries for every message.
+    provider_cache: Mutex<HashMap<String, LoadedProvider>>,
+    /// Bumped by `invalidate_providers`; an entry built under an older
+    /// generation is not cached, so a concurrent save can't be undone.
+    provider_generation: std::sync::atomic::AtomicU64,
 }
+
+const DEFAULT_PROVIDER_KEY: &str = "\0default";
 
 struct InFlightEntry {
     tx: watch::Sender<bool>,
@@ -108,6 +117,7 @@ enum InFlightMode {
     Follower(watch::Receiver<bool>),
 }
 
+#[derive(Clone)]
 struct LoadedProvider {
     config: ProviderConfig,
     provider: Arc<dyn TranslationProvider>,
@@ -152,6 +162,8 @@ impl TranslationService {
             job_slots: Arc::new(Semaphore::new(config.global_concurrency.max(1))),
             provider_semaphores: Mutex::new(HashMap::new()),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
+            provider_cache: Mutex::new(HashMap::new()),
+            provider_generation: std::sync::atomic::AtomicU64::new(0),
             config: config.clone(),
         });
         let (queue, receiver) = mpsc::channel(config.queue_capacity.max(1));
@@ -160,6 +172,19 @@ impl TranslationService {
             run_worker(worker_inner, receiver).await;
         });
         Self { inner, queue }
+    }
+
+    /// Drops every cached provider. Call after a provider, its secret, or the
+    /// default/fallback choice changes.
+    pub fn invalidate_providers(&self) {
+        self.inner
+            .provider_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner
+            .provider_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 
     pub fn enqueue_message(&self, message: &Message, conversation: &Conversation) {
@@ -684,6 +709,38 @@ fn backoff(base_ms: u64, attempt: u32) -> Duration {
 }
 
 async fn load_provider(
+    inner: &TranslationInner,
+    provider_id: Option<&str>,
+) -> AppResult<LoadedProvider> {
+    let cache_key = provider_id.unwrap_or(DEFAULT_PROVIDER_KEY).to_string();
+    if let Some(cached) = inner
+        .provider_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&cache_key)
+        .cloned()
+    {
+        return Ok(cached);
+    }
+    let generation = inner
+        .provider_generation
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let loaded = build_loaded_provider(inner, provider_id).await?;
+    let mut cache = inner
+        .provider_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if inner
+        .provider_generation
+        .load(std::sync::atomic::Ordering::SeqCst)
+        == generation
+    {
+        cache.insert(cache_key, loaded.clone());
+    }
+    Ok(loaded)
+}
+
+async fn build_loaded_provider(
     inner: &TranslationInner,
     provider_id: Option<&str>,
 ) -> AppResult<LoadedProvider> {

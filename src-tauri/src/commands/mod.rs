@@ -345,6 +345,7 @@ pub async fn save_provider(
             }
         }
     }
+    state.translation.invalidate_providers();
     Ok(saved)
 }
 
@@ -354,7 +355,9 @@ pub async fn delete_provider(state: State<'_, AppState>, provider_id: String) ->
         .credentials
         .delete(&format!("provider/{provider_id}/api_key"))
         .await;
-    state.storage.delete_provider(&provider_id).await
+    let result = state.storage.delete_provider(&provider_id).await;
+    state.translation.invalidate_providers();
+    result
 }
 
 #[tauri::command]
@@ -368,6 +371,7 @@ pub async fn set_provider_secret(
         .storage
         .set_provider_secret_ref(&input.provider_id, Some(&key))
         .await?;
+    state.translation.invalidate_providers();
     Ok(())
 }
 
