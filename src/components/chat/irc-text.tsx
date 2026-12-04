@@ -198,9 +198,14 @@ export function IrcText({ text, className }: IrcTextProps) {
     <div className={className ? `${className} whitespace-pre-wrap` : "whitespace-pre-wrap"}>
       {parts.map((part, partIndex) => {
         if (part.startsWith("```") && part.endsWith("```") && part.length >= 6) {
-          const body = part.slice(3, -3).replace(/^[\w-]*\n?/, "");
+          // A language tag is only a tag when the fence is followed by a
+          // newline; on a single line ("```foo bar```") "foo" is content.
+          const body = part.slice(3, -3).replace(/^[\w-]*\n/, "");
           return (
-            <pre className="my-2 overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] text-[var(--text-primary)]">
+            <pre
+              key={`code-${partIndex}`}
+              className="my-2 overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] text-[var(--text-primary)]"
+            >
               <code>{body}</code>
             </pre>
           );
