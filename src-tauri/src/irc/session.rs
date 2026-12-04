@@ -29,6 +29,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::codec::Framed;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const OUT_QUEUE_CAPACITY: usize = 256;
 const CAP_LS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -236,10 +237,11 @@ fn session_closed() -> AppError {
     AppError::unavailable("IRC session is no longer running")
 }
 
+/// Passwords for the current connection, wiped from memory when dropped.
 struct Secrets {
-    server_password: Option<String>,
-    nick_password: Option<String>,
-    sasl_password: Option<String>,
+    server_password: Option<Zeroizing<String>>,
+    nick_password: Option<Zeroizing<String>>,
+    sasl_password: Option<Zeroizing<String>>,
 }
 
 enum SaslState {
@@ -867,7 +869,7 @@ impl SessionRuntime {
         send_immediate(sink, "CAP LS 302", false).await?;
 
         if let Some(password) = ctx.secrets.server_password.as_deref() {
-            let line = format!("PASS :{password}");
+            let line = Zeroizing::new(format!("PASS :{password}"));
             validate_outbound_line(&line)
                 .map_err(|error| ConnectionOutcome::Fatal(error.message))?;
             send_immediate(sink, &line, false).await?;
@@ -1717,7 +1719,7 @@ impl SessionRuntime {
         let Some(password) = ctx.secrets.nick_password.as_deref() else {
             return Ok(());
         };
-        let line = format!("PRIVMSG NickServ :IDENTIFY {password}");
+        let line = Zeroizing::new(format!("PRIVMSG NickServ :IDENTIFY {password}"));
         validate_outbound_line(&line).map_err(|_| {
             ConnectionOutcome::Fatal("NickServ password contains an invalid character".to_string())
         })?;
@@ -2926,9 +2928,9 @@ async fn load_secrets(
     };
 
     Ok(Secrets {
-        server_password,
-        nick_password,
-        sasl_password,
+        server_password: server_password.map(Zeroizing::new),
+        nick_password: nick_password.map(Zeroizing::new),
+        sasl_password: sasl_password.map(Zeroizing::new),
     })
 }
 
