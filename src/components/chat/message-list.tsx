@@ -11,8 +11,33 @@ import { DateSeparator } from "@/components/chat/date-separator";
 import { MessageItem } from "@/components/chat/message-item";
 import { SystemMessage } from "@/components/chat/system-message";
 import { buildMessageItems, isSystemMessage, messageMatchesQuery } from "@/lib/message-grouping";
-import { useChatStore } from "@/stores/chat-store";
+import { useChatStore, type UnreadAnchor } from "@/stores/chat-store";
 import type { Conversation, Message } from "@/types/ipc";
+
+/** Index of the first item at/after an unread anchor, or -1. */
+function anchorIndex(items: ReturnType<typeof buildMessageItems>, anchor: UnreadAnchor | null) {
+  if (!anchor) return -1;
+  const exact = items.findIndex(
+    (item) => item.type === "message" && item.message.id === anchor.messageId,
+  );
+  if (exact !== -1) return exact;
+  return items.findIndex(
+    (item) => item.type === "message" && item.message.timestamp >= anchor.timestamp,
+  );
+}
+
+function UnreadDivider() {
+  return (
+    <div
+      className="flex items-center gap-2 px-5 pb-1 pt-2"
+      role="separator"
+      aria-label="以下为新消息"
+    >
+      <span className="h-px flex-1 bg-[var(--red)] opacity-70" />
+      <span className="text-[11px] font-semibold text-[var(--red)]">新消息</span>
+    </div>
+  );
+}
 
 interface MessageListProps {
   conversation: Conversation;
@@ -69,17 +94,30 @@ export function MessageList({
     () => buildMessageItems(visibleMessages, { collapseSystem: true }),
     [visibleMessages],
   );
-  const unreadIndex = useMemo(() => {
-    if (!unreadAnchor) return -1;
-    const exact = items.findIndex(
-      (item) => item.type === "message" && item.message.id === unreadAnchor.messageId,
-    );
-    if (exact !== -1) return exact;
-    return items.findIndex(
-      (item) =>
-        item.type === "message" && item.message.timestamp >= unreadAnchor.timestamp,
-    );
-  }, [items, unreadAnchor]);
+  const unreadIndex = useMemo(() => anchorIndex(items, unreadAnchor), [items, unreadAnchor]);
+
+  // The "new messages" divider is captured when the conversation is entered
+  // (or when unread messages first arrive while it is open but unfocused)
+  // and stays put while reading, even after the jump button clears the anchor.
+  const [divider, setDivider] = useState<{
+    conversationId: string;
+    anchor: UnreadAnchor | null;
+  }>(() => ({ conversationId: conversation.id, anchor: unreadAnchor }));
+  useEffect(() => {
+    setDivider((current) => {
+      if (current.conversationId !== conversation.id) {
+        return { conversationId: conversation.id, anchor: unreadAnchor };
+      }
+      if (unreadAnchor && !current.anchor) return { ...current, anchor: unreadAnchor };
+      return current;
+    });
+  }, [conversation.id, unreadAnchor]);
+  const dividerAnchor =
+    divider.conversationId === conversation.id ? divider.anchor : unreadAnchor;
+  const dividerIndex = useMemo(
+    () => (searchQuery.trim() ? -1 : anchorIndex(items, dividerAnchor)),
+    [dividerAnchor, items, searchQuery],
+  );
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -282,6 +320,7 @@ export function MessageList({
                   transform: `translateY(${virtualItem.start}px)`,
                 }}
               >
+                {virtualItem.index === dividerIndex ? <UnreadDivider /> : null}
                 {item.type === "date" ? (
                   <DateSeparator label={item.label} timestamp={item.timestamp} />
                 ) : item.type === "system" ? (
@@ -290,7 +329,7 @@ export function MessageList({
                   <MessageItem
                     message={item.message}
                     conversation={conversation}
-                    grouped={item.grouped}
+                    grouped={item.grouped && virtualItem.index !== dividerIndex}
                     ownNick={ownNick}
                     onQuote={onQuote}
                   />
